@@ -54,8 +54,8 @@ class Settings(BaseSettings):
     max_material_bytes: int = 20 * 1024 * 1024
     # 单份图片/音频/视频素材上限（字节）
     max_asset_bytes: int = 50 * 1024 * 1024
-    # P1.6 教学流程版本：1=旧六阶段（默认），2=通用八阶段。只影响新会话。
-    teaching_pipeline_version: int = Field(default=1, ge=1, le=2)
+    # P1.6 教学流程版本：1=旧六阶段，2=通用八阶段（默认）。只影响新会话。
+    teaching_pipeline_version: int = Field(default=2, ge=1, le=2)
 
     # ---- 派生路径 ----
     @property

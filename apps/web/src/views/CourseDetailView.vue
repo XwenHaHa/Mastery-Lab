@@ -38,6 +38,7 @@ import {
   statusLabel,
 } from '@/utils/learning'
 import { renderMarkdown } from '@/utils/markdown'
+import { materialMarkdown, materialReference, safeMaterialUrl } from '@/utils/materials'
 
 const route = useRoute()
 const router = useRouter()
@@ -63,6 +64,25 @@ const materialCaption = ref('')
 const materialPreview = ref<MaterialAsset | null>(null)
 const materialPreviewOpen = ref(false)
 const materialInput = ref<HTMLInputElement | null>(null)
+const materialError = ref('')
+const brokenMaterials = ref(new Set<number>())
+const materialRemoving = ref<number | null>(null)
+let materialEpoch = 0
+let materialLoadSeq = 0
+
+function assetUrl(item: MaterialAsset): string {
+  return item.courseId === courseId.value && item.mimeType !== 'image/svg+xml' && !brokenMaterials.value.has(item.id)
+    ? safeMaterialUrl(item.url, courseId.value, item.id) : ''
+}
+function markMaterialBroken(id: number): void { brokenMaterials.value = new Set([...brokenMaterials.value, id]) }
+const materialMarkdownOptions = {
+  resolveImage: (reference: string) => {
+    const id = materialReference(reference)
+    const asset = materials.value.find((item) => item.id === id && item.kind === 'image')
+    return asset ? assetUrl(asset) : null
+  },
+}
+
 
 const ICON_CHOICES = ['', '🐍', '🐳', '🦀', '📘', '⚙️', '🧩', '🌐', '🧪', '📦']
 
@@ -79,7 +99,7 @@ const pointTab = ref<'edit' | 'preview'>('edit')
 const saving = ref(false)
 
 const breadcrumb = computed(() => pointDetail.value?.chapterTitle ?? '')
-const renderedContent = computed(() => renderMarkdown(pointDetail.value?.content ?? ''))
+const renderedContent = computed(() => renderMarkdown(pointDetail.value?.content ?? '', materialMarkdownOptions))
 const hasContent = computed(() => Boolean((pointDetail.value?.content ?? '').trim()))
 
 /** 目录里所有知识点的扁平顺序，用于"继续学习"与上下翻页 */
@@ -106,6 +126,14 @@ watch(
 
 async function load(): Promise<void> {
   const id = courseId.value
+  materialEpoch++
+  materials.value = []
+  materialError.value = ''
+  materialPreviewOpen.value = false
+  materialPreview.value = null
+  materialCaption.value = ''
+  materialUploading.value = false
+  brokenMaterials.value = new Set()
   if (!Number.isFinite(id)) {
     errorMessage.value = '课程地址无效'
     return
@@ -113,7 +141,9 @@ async function load(): Promise<void> {
   loading.value = true
   errorMessage.value = ''
   try {
-    course.value = await courseLibraryApi.detail(id)
+    const detail = await courseLibraryApi.detail(id)
+    if (id !== courseId.value) return
+    course.value = detail
     // 进度接口只用来看"最近学习"，失败不影响主流程
     progress.value = await courseLibraryApi.progress(id).catch(() => null)
     void loadMaterials(id)
@@ -201,91 +231,114 @@ async function refreshAfter(mutate: () => Promise<CourseDetail>, options: { keep
 /* ---------------- 课程素材 ---------------- */
 
 async function loadMaterials(id = courseId.value): Promise<void> {
-  if (!Number.isFinite(id)) return
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  const epoch = materialEpoch
+  const seq = ++materialLoadSeq
+  const current = () => epoch === materialEpoch && id === courseId.value && seq === materialLoadSeq
   materialLoading.value = true
+  materialError.value = ''
   try {
-    materials.value = await materialApi.list(id)
+    const result = await materialApi.list(id)
+    if (current()) materials.value = result.filter((item) => item.courseId === id)
   } catch (err) {
-    materials.value = []
-    requestError(err, '素材列表加载失败')
+    if (current()) materialError.value = err instanceof ApiError ? err.message : '素材列表加载失败'
   } finally {
-    materialLoading.value = false
+    if (current()) materialLoading.value = false
   }
 }
 
 function pickMaterial(): void {
-  materialInput.value?.click()
+  if (!materialUploading.value) materialInput.value?.click()
 }
 
 async function onMaterialFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
+  if (!file || materialUploading.value) return
+  if (!file.size || file.size > 50 * 1024 * 1024) {
+    ElMessage.warning('请选择非空且不超过 50 MiB 的素材文件')
+    return
+  }
+  if (!/\.(png|jpe?g|gif|webp|mp3|wav|ogg|m4a|mp4|webm)$/i.test(file.name)) {
+    ElMessage.warning('只支持 PNG/JPEG/GIF/WebP、MP3/WAV/OGG/M4A、MP4/WebM；不支持 SVG')
+    return
+  }
+  const id = courseId.value
+  const epoch = materialEpoch
   materialUploading.value = true
   try {
-    const asset = await materialApi.upload(courseId.value, file, materialCaption.value.trim())
-    materials.value = [asset, ...materials.value]
+    const asset = await materialApi.upload(id, file, materialCaption.value.trim())
+    if (epoch !== materialEpoch || id !== courseId.value) return
+    if (asset.courseId !== id) throw new Error('素材归属异常')
+    materials.value = [asset, ...materials.value.filter((item) => item.id !== asset.id)]
     materialCaption.value = ''
-    ElMessage.success('素材已上传')
+    ElMessage.success('素材已上传；AI 仅使用文件名与文本描述，不会自动识别媒体内容')
   } catch (err) {
-    requestError(err, '素材上传失败')
+    if (epoch === materialEpoch) requestError(err, '素材上传失败')
   } finally {
-    materialUploading.value = false
+    if (epoch === materialEpoch) materialUploading.value = false
   }
 }
 
-function openMaterial(item: MaterialAsset): void {
-  materialPreview.value = item
-  materialPreviewOpen.value = true
+async function openMaterial(item: MaterialAsset): Promise<void> {
+  if (item.courseId !== courseId.value) return
+  const epoch = materialEpoch
+  try {
+    const asset = await materialApi.get(item.courseId, item.id)
+    if (epoch !== materialEpoch || asset.courseId !== courseId.value || asset.id !== item.id) return
+    materialPreview.value = asset
+    materialPreviewOpen.value = true
+  } catch (err) {
+    if (epoch === materialEpoch) requestError(err, '素材不存在或已删除')
+  }
 }
 
 async function removeMaterial(item: MaterialAsset): Promise<void> {
+  if (item.courseId !== courseId.value || materialRemoving.value !== null) return
+  const epoch = materialEpoch
   try {
     await ElMessageBox.confirm(`删除素材「${item.fileName}」？已有活动中的引用会保留，但显示为缺失。`, '删除素材', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      confirmButtonClass: 'el-button--danger',
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger',
     })
-  } catch {
-    return
-  }
+  } catch { return }
+  if (epoch !== materialEpoch) return
+  materialRemoving.value = item.id
   try {
-    await materialApi.remove(item.id)
+    await materialApi.remove(item.courseId, item.id)
+    if (epoch !== materialEpoch) return
     materials.value = materials.value.filter((entry) => entry.id !== item.id)
     if (materialPreview.value?.id === item.id) materialPreviewOpen.value = false
     ElMessage.success('素材已删除')
   } catch (err) {
-    requestError(err, '删除素材失败')
-  }
+    if (epoch === materialEpoch) requestError(err, '删除素材失败')
+  } finally { materialRemoving.value = null }
 }
 
 async function copyMaterialRef(item: MaterialAsset): Promise<void> {
+  if (item.courseId !== courseId.value) return
   const text = `material://${item.id}`
   try {
     await navigator.clipboard.writeText(text)
     ElMessage.success(`已复制 ${text}`)
-  } catch {
-    ElMessage.warning(`请手动复制：${text}`)
-  }
+  } catch { ElMessage.warning(`请手动复制：${text}`) }
 }
 
 async function insertMaterialIntoPoint(item: MaterialAsset): Promise<void> {
   const point = pointDetail.value
-  if (!point) {
-    ElMessage.warning('请先在目录中选择一个知识点')
+  if (!point || point.courseId !== courseId.value || item.courseId !== courseId.value) {
+    ElMessage.warning('请先在目录中选择当前课程的知识点')
     return
   }
-  const alt = item.caption || item.fileName
-  const markdown = `\n\n![${alt}](material://${item.id})\n`
+  const epoch = materialEpoch
+  const markdown = `\n\n${materialMarkdown(item.id, item.caption || item.fileName, item.kind)}\n`
   try {
-    await courseLibraryApi.updatePoint(courseId.value, point.id, { content: `${point.content}${markdown}` })
-    pointDetail.value = await courseLibraryApi.point(point.id)
+    await courseLibraryApi.updatePoint(item.courseId, point.id, { content: `${point.content}${markdown}` })
+    const updated = await courseLibraryApi.point(point.id)
+    if (epoch !== materialEpoch || pointDetail.value?.id !== point.id) return
+    pointDetail.value = updated
     ElMessage.success('已插入当前知识点正文')
-  } catch (err) {
-    requestError(err, '插入正文失败')
-  }
+  } catch (err) { if (epoch === materialEpoch) requestError(err, '插入正文失败') }
 }
 
 /* ---------------- 课程信息 ---------------- */
@@ -638,7 +691,7 @@ function masteryClass(state: string): string {
               v-model="materialCaption"
               size="small"
               maxlength="200"
-              placeholder="素材描述（可选，帮助 AI 理解）"
+              placeholder="描述或转写（AI 仅接收文本）"
               class="caption-input"
             />
             <el-button :icon="Upload" size="small" :loading="materialUploading" @click="pickMaterial">
@@ -654,13 +707,16 @@ function masteryClass(state: string): string {
           </div>
         </header>
 
-        <p v-if="!materials.length" class="materials-empty">
-          还没有素材。上传后可用 <code>material://ID</code> 在知识点正文或教学活动中引用；单文件上限 50 MB。
+        <div v-if="materialError" role="alert" class="materials-empty">
+          {{ materialError }} <el-button link @click="loadMaterials()">重试加载素材</el-button>
+        </div>
+        <p v-else-if="!materialLoading && !materials.length" class="materials-empty">
+          还没有素材。上传后可用 <code>material://ID</code> 在知识点正文或教学活动中引用；单文件上限 50 MiB。
         </p>
         <div v-else class="material-grid">
           <article v-for="item in materials" :key="item.id" class="material-card">
             <button type="button" class="material-preview" @click="openMaterial(item)">
-              <img v-if="item.kind === 'image'" :src="item.url" :alt="item.fileName" loading="lazy" />
+              <img v-if="item.kind === 'image' && assetUrl(item)" :src="assetUrl(item)" @error="markMaterialBroken(item.id)" :alt="item.fileName" loading="lazy" />
               <span v-else class="material-icon">
                 <el-icon :size="22">
                   <VideoCamera v-if="item.kind === 'video'" />
@@ -677,10 +733,10 @@ function masteryClass(state: string): string {
             </div>
             <div class="material-tools">
               <el-button link :icon="CopyDocument" @click="copyMaterialRef(item)">复制引用</el-button>
-              <el-button v-if="item.kind === 'image'" link :icon="Document" @click="insertMaterialIntoPoint(item)">
+              <el-button link :icon="Document" @click="insertMaterialIntoPoint(item)">
                 插入正文
               </el-button>
-              <el-button link type="danger" :icon="Delete" @click="removeMaterial(item)">删除</el-button>
+              <el-button link type="danger" :icon="Delete" :disabled="materialRemoving !== null" @click="removeMaterial(item)">删除</el-button>
             </div>
           </article>
         </div>
@@ -935,16 +991,18 @@ function masteryClass(state: string): string {
     </el-dialog>
 
     <!-- 素材预览 -->
-    <el-dialog v-model="materialPreviewOpen" :title="materialPreview?.fileName ?? '素材预览'" width="720px">
+    <el-dialog destroy-on-close v-model="materialPreviewOpen" :title="materialPreview?.fileName ?? '素材预览'" width="720px">
       <template v-if="materialPreview">
+        <p v-if="!assetUrl(materialPreview)" role="status">素材不可用、已删除或地址未经验证，不能预览。</p>
         <img
-          v-if="materialPreview.kind === 'image'"
-          :src="materialPreview.url"
+          v-else-if="materialPreview.kind === 'image'"
+          :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)"
           :alt="materialPreview.fileName"
           class="preview-material"
         />
-        <audio v-else-if="materialPreview.kind === 'audio'" :src="materialPreview.url" controls class="preview-audio" />
-        <video v-else :src="materialPreview.url" controls class="preview-material" />
+        <audio v-else-if="materialPreview.kind === 'audio'" :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)" controls class="preview-audio" />
+        <video v-else-if="materialPreview.kind === 'video'" :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)" controls class="preview-material" />
+        <p class="preview-meta">AI 仅接收素材描述或转写，不会自动观看或听取本文件。</p>
         <p v-if="materialPreview.caption" class="preview-caption">{{ materialPreview.caption }}</p>
         <p class="preview-meta">
           {{ materialPreview.kind }} · {{ formatBytes(materialPreview.sizeBytes) }} ·

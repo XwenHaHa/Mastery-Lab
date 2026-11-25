@@ -31,6 +31,13 @@ def get_teaching(session_id: SessionId):
         return success(machine.view(machine.ensure(session_id)))
 
 
+@router.get("/activities")
+def get_activities(session_id: SessionId):
+    with SessionLocal() as db:
+        classroom_service.get_session_row(db, session_id)
+        return success(activities.history_payload(db, session_id))
+
+
 @router.get("/events")
 def get_events(session_id: SessionId):
     with SessionLocal() as db:

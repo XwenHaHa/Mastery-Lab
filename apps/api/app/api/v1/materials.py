@@ -1,9 +1,10 @@
-"""课程素材接口（P1.6-G）。"""
+"""Course-scoped material API; legacy URLs require an explicit course_id query."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ...core.response import ApiResponse, AppError, success
@@ -12,6 +13,11 @@ from ...services.materials import MaterialError
 from ..deps import db_session
 
 router = APIRouter(tags=["materials"])
+
+
+class CaptionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    caption: str = Field(max_length=2000)
 
 
 def _rethrow(exc: MaterialError) -> AppError:
@@ -31,54 +37,66 @@ async def upload_asset(
     session: Session = Depends(db_session),
 ) -> ApiResponse:
     try:
-        material = await material_library.save_asset(
-            session, course_id=course_id, upload=file, caption=caption
-        )
+        material = await material_library.save_asset(session, course_id=course_id, upload=file, caption=caption)
     except MaterialError as exc:
         raise _rethrow(exc) from exc
     return success(material_library.payload(material), message="素材已上传")
 
 
-@router.get(
-    "/courses/{course_id}/materials",
-    response_model=ApiResponse[list[dict]],
-    summary="课程素材列表",
-)
+@router.get("/courses/{course_id}/materials", response_model=ApiResponse[list[dict]], summary="课程素材列表")
 def list_assets(course_id: int, session: Session = Depends(db_session)) -> ApiResponse:
-    return success([material_library.payload(item) for item in material_library.list_assets(session, course_id)])
-
-
-@router.get("/materials/{material_id}", response_model=ApiResponse[dict], summary="素材元数据")
-def get_asset(material_id: int, session: Session = Depends(db_session)) -> ApiResponse:
     try:
-        material = material_library.get_asset(session, material_id)
+        items = material_library.list_assets(session, course_id)
+    except MaterialError as exc:
+        raise _rethrow(exc) from exc
+    return success([material_library.payload(item) for item in items])
+
+
+@router.get("/materials/{material_id}", response_model=ApiResponse[dict], deprecated=True, summary="素材元数据（必须提供 course_id）")
+@router.get("/courses/{course_id}/materials/{material_id}", response_model=ApiResponse[dict], summary="课程素材元数据")
+def get_asset(material_id: int, course_id: int, session: Session = Depends(db_session)) -> ApiResponse:
+    try:
+        material = material_library.get_asset(session, material_id, course_id=course_id)
     except MaterialError as exc:
         raise _rethrow(exc) from exc
     return success(material_library.payload(material))
 
 
-@router.get("/materials/{material_id}/content", summary="读取素材文件（仅允许站内引用）")
-def asset_content(material_id: int, session: Session = Depends(db_session)) -> FileResponse:
+@router.get("/materials/{material_id}/content", deprecated=True, summary="读取素材（必须提供 course_id）")
+@router.get("/courses/{course_id}/materials/{material_id}/content", summary="读取当前课程素材文件")
+def asset_content(material_id: int, course_id: int, session: Session = Depends(db_session)) -> FileResponse:
     try:
-        material = material_library.get_asset(session, material_id)
-        path = material_library.absolute_path(material.relative_path)
+        material = material_library.get_asset(session, material_id, course_id=course_id)
+        path = material_library.absolute_path(material.relative_path, course_id=course_id)
+        # Derive a safe MIME from the validated extension, even for legacy rows.
+        _, mime_type, _ = material_library.ALLOWED[path.suffix.lower()]
     except MaterialError as exc:
         raise _rethrow(exc) from exc
     return FileResponse(
         path,
-        media_type=material.mime_type,
+        media_type=mime_type,
         headers={
             "Content-Disposition": f'inline; filename="{material.id}"',
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, max-age=3600",
+            "Cache-Control": "private, no-store",
         },
     )
 
 
-@router.delete("/materials/{material_id}", response_model=ApiResponse[None], summary="删除素材")
-def delete_asset(material_id: int, session: Session = Depends(db_session)) -> ApiResponse:
+@router.patch("/courses/{course_id}/materials/{material_id}", response_model=ApiResponse[dict], summary="修改课程素材说明")
+def update_caption(material_id: int, course_id: int, body: CaptionUpdate, session: Session = Depends(db_session)) -> ApiResponse:
     try:
-        material_library.delete_asset(session, material_id)
+        material = material_library.update_caption(session, material_id, course_id=course_id, caption=body.caption)
+    except MaterialError as exc:
+        raise _rethrow(exc) from exc
+    return success(material_library.payload(material), message="素材说明已更新")
+
+
+@router.delete("/materials/{material_id}", response_model=ApiResponse[None], deprecated=True, summary="删除素材（必须提供 course_id）")
+@router.delete("/courses/{course_id}/materials/{material_id}", response_model=ApiResponse[None], summary="删除课程素材")
+def delete_asset(material_id: int, course_id: int, session: Session = Depends(db_session)) -> ApiResponse:
+    try:
+        material_library.delete_asset(session, material_id, course_id=course_id)
     except MaterialError as exc:
         raise _rethrow(exc) from exc
     return success(message="素材已删除")

@@ -47,3 +47,9 @@ data: {"sessionId":1,"messageId":2,"message":"触发限流或额度不足（HTTP
 - 重生成不是多版本管理：旧最后回答在预检通过后被替换。上游失败时保存新失败状态；需要保留多个版本应留待后续功能。
 - `afterId` 仅适用于追加历史读取；重生成可能复用最后 SQLite ID，需完整刷新会话而不是只用增量游标。
 - 本地单用户模型，无跨账号授权体系。只能监听 loopback，不能作为公网服务使用。
+
+## P1.7 教学活动扩展
+
+教学路由、当前/最近活动恢复、历史接口、ANSWER.activityId 和课程作用域素材接口见 `P17_ACTIVITIES.md`。本文件前述 `/start` 等是旧聊天接口；新教学 UI 使用 `/sessions/{id}/teaching/actions`，不要绕过状态机直接调用旧聊天接口证明活动通过。
+
+新增 `GET /sessions/{id}/teaching/activities` 返回最近最多 100 项活动公开投影。`GET /sessions/{id}/teaching` 增加 lastActivity，在阶段通过且 currentActivity 清空后仍可恢复上次评价。标准答案和内部 rubric 不通过这些读取接口返回。

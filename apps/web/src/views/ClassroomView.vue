@@ -113,22 +113,8 @@ let breakpointReady = false
 
 const teachingMeta = useTeachingMetaStore()
 
-const STAGE_TEXT: Record<string, string> = {
-  TEACH: '讲解',
-  DEMO: '演示',
-  CHECK: '理解检查',
-  PAIR: '陪练',
-  VERIFY: '独立验证',
-  NEXT: '已完成',
-  UNDERSTAND: '认识问题',
-  DEMONSTRATE: '示范演示',
-  INTERACT: '互动检查',
-  PRACTICE: '引导练习',
-  CONSOLIDATE: '巩固总结',
-}
-
 function stageText(stage: string | null | undefined): string {
-  return teachingMeta.stageLabel(stage) || STAGE_TEXT[stage ?? ''] || stage || ''
+  return teachingMeta.stageLabel(stage, teaching.value?.pipelineVersion)
 }
 
 function touchActivity(): void {
@@ -489,6 +475,7 @@ async function selectPoint(
     if (
       savedBreakpoint?.draftAnswer &&
       savedBreakpoint.currentStage !== 'NEXT' &&
+      canRestoreDraft(savedBreakpoint) &&
       !draft.value
     ) {
       suppressDraftSave = true
@@ -519,10 +506,21 @@ async function selectPoint(
   }
 }
 
+function canRestoreDraft(saved: BreakpointState): boolean {
+  return saved.inputMode === 'ASK' || (saved.currentStage === teaching.value?.currentStage &&
+    saved.currentQuestion === teaching.value?.currentQuestion && Boolean(teaching.value?.currentQuestion))
+}
+
 function acceptTeaching(state: TeachingState): void {
   if (session.value?.id !== state.sessionId) return
   if (teaching.value && teaching.value.sessionId === state.sessionId && teaching.value.revision > state.revision) return
   const previousQuestion = teaching.value?.currentQuestion
+  const previousActivityId = teaching.value?.currentActivity?.id
+  // A new question must not inherit a serialized answer from the previous activity.
+  if (teaching.value && inputMode.value === 'ANSWER' &&
+      (previousActivityId !== state.currentActivity?.id || previousQuestion !== state.currentQuestion)) {
+    draft.value = ''
+  }
   teaching.value = state
   if (state.currentQuestion && state.currentQuestion !== previousQuestion) inputMode.value = 'ANSWER'
   if (!state.currentQuestion) inputMode.value = 'ASK'
@@ -543,7 +541,10 @@ async function teachingAction(action: TeachingAction, content = ''): Promise<voi
   if (!session.value || !teaching.value || controlBusy.value || !teaching.value.allowedActions.includes(action)) return
   const sid = session.value.id
   const seq = sessionSeq
-  const payload = { requestId: crypto.randomUUID(), expectedRevision: teaching.value.revision, action, content }
+  const payload = {
+    requestId: crypto.randomUUID(), expectedRevision: teaching.value.revision, action, content,
+    ...(action === 'ANSWER' && teaching.value.currentActivity ? { activityId: teaching.value.currentActivity.id } : {}),
+  }
   if (['PAUSE', 'RESUME', 'NEXT', 'RESTART'].includes(action)) {
     controlBusy.value = true
     try {
@@ -584,18 +585,29 @@ async function teachingAction(action: TeachingAction, content = ''): Promise<voi
   await runStream(`/classroom/sessions/${sid}/teaching/actions`, payload)
 }
 
-async function send(text?: string): Promise<void> {  const content = (text ?? draft.value).trim()
+async function send(text?: string): Promise<void> {
   const action = text === undefined ? inputMode.value : 'ASK'
-  if (!content || busy.value || !session.value?.model || !teaching.value?.allowedActions.includes(action)) return
+  // EXACT activities (e.g. output prediction) must reach the evaluator unchanged.
+  const rawContent = text ?? draft.value
+  const content = action === 'ANSWER' ? rawContent : rawContent.trim()
+  if (!content.trim() || busy.value || !session.value?.model || !teaching.value?.allowedActions.includes(action)) return
   if (content.length > 8000) {
     streamError.value = '问题最多 8000 字，请缩短后再发送'
     return
   }
+  const sentActivityId = teaching.value.currentActivity?.id
+  const sentSessionId = session.value.id
   if (text === undefined) draft.value = ''
   messages.value.push({ id: -Date.now(), role: 'user', content, status: 'completed', modelName: '', errorMessage: '', createdAt: new Date().toISOString() })
   shouldStick.value = true
   scrollToBottom(true)
   await teachingAction(action, content)
+  // A rejected/stale request is not a completed answer. Keep editable input for retry.
+  if (streamError.value && text === undefined && session.value?.id === sentSessionId &&
+      sentActivityId === teaching.value?.currentActivity?.id && !draft.value) {
+    draft.value = content
+    inputMode.value = action
+  }
 }
 
 async function regenerate(): Promise<void> {
@@ -603,6 +615,8 @@ async function regenerate(): Promise<void> {
 }
 
 function submitActivity(value: string): void {
+  if (!teaching.value?.currentActivity || !teaching.value.allowedActions.includes('ANSWER')) return
+  inputMode.value = 'ANSWER'
   draft.value = value
   void send()
 }
@@ -1031,13 +1045,24 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
             </el-radio-group>
             <span>只有提交回答会进行评价；自由提问不会推进阶段。</span>
           </div>
+          <details v-if="teaching?.lastActivity && teaching.lastActivity.id !== teaching.currentActivity?.id" class="last-activity" open>
+            <summary>上次活动与反馈</summary>
+            <ActivityRenderer
+              :key="`result-${teaching.lastActivity.id}`"
+              :course-id="courseId"
+              :activity="teaching.lastActivity"
+              :model-value="teaching.lastActivity.studentInput"
+              disabled
+            />
+          </details>
           <div class="composer-box">
             <ActivityRenderer
               v-if="inputMode === 'ANSWER' && teaching?.currentActivity"
               :key="teaching.currentActivity.id"
               :activity="teaching.currentActivity"
+              :course-id="courseId"
               :model-value="draft"
-              :disabled="!session || loadingSession || busy || teaching?.paused"
+              :disabled="!session?.model || loadingSession || busy || controlBusy || teaching?.paused || !teaching.allowedActions.includes('ANSWER')"
               @update:model-value="draft = $event"
               @submit="submitActivity"
               @regenerate="regenerate"
@@ -1724,6 +1749,14 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
 
 /* ---------------- 输入区 ---------------- */
 
+.last-activity {
+  max-height: 300px;
+  overflow: auto;
+  margin-bottom: 8px;
+  border: 1px solid var(--ml-border);
+  border-radius: var(--ml-radius-sm);
+}
+.last-activity summary { padding: 8px 12px; cursor: pointer; color: var(--ml-text-2); font-size: 12px; }
 .composer {
   padding: 10px 28px 18px;
   border-top: 1px solid var(--ml-border);

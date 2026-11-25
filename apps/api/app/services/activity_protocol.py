@@ -1,12 +1,14 @@
 """通用教学活动协议（P1.6-A）。
 
 一个协议承载 14 类活动；差异只体现在 activityType、interaction 和 evaluation。
-本阶段只定义模型与校验，不接入状态机（P1.6-C 才按活动编排）。
+P1.7：生成规范化、严格契约、素材引用、公开投影与确定性评价共用本协议。
 """
 
 from __future__ import annotations
 
 import json
+import math
+from copy import deepcopy
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Union
@@ -290,28 +292,16 @@ class TeachingActivityDefinition(ProtocolModel):
         for block in self.content:
             if block.kind == "diagram" and block.format == "image":
                 target = block.payload.strip()
-                if "://" in target and not target.startswith("material://"):
+                if not re.fullmatch(r"material://[1-9][0-9]*", target):
                     raise ValueError("图片图表只能引用站内素材（material://ID）")
 
-        payload = self.interaction.payload
-        if self.type == "MULTIPLE_CHOICE":
-            options = payload.get("options")
-            if not isinstance(options, list) or len(options) < 2:
-                raise ValueError("选择题至少需要 2 个选项")
-            if not payload.get("correctOptionIds"):
-                raise ValueError("选择题必须给出 correctOptionIds")
-        elif self.type == "FILL_IN_BLANK":
-            blanks = payload.get("blanks")
-            if not isinstance(blanks, list) or not blanks:
-                raise ValueError("填空题至少需要 1 个空")
-            if any(not isinstance(item, dict) or not item.get("acceptedAnswers") for item in blanks):
-                raise ValueError("每个空至少需要 1 个可接受答案")
-        elif self.type == "STEP_ORDERING":
-            items = payload.get("items")
-            if not isinstance(items, list) or len(items) < 2:
-                raise ValueError("排序题至少需要 2 项")
-            if not payload.get("correctOrder"):
-                raise ValueError("排序题必须给出 correctOrder")
+        _validate_payload(self)
+        for block in self.content:
+            if block.kind == "markdown" and (
+                re.search(r"!\[[^\]]*\]\((?!material://)[^)]+\)", block.text)
+                or re.search(r"<(?:img|iframe|video|audio|script)\b", block.text, re.I)
+            ):
+                raise ValueError("活动媒体只能引用课程素材，不能嵌入外部内容")
 
         if len(json.dumps(self.model_dump(mode="json", by_alias=True), ensure_ascii=False).encode()) > MAX_DEFINITION_BYTES:
             raise ValueError("活动定义超出 64 KB 限制")
@@ -499,10 +489,9 @@ def _normalize_choices(payload: dict) -> None:
     correct: list[str] = []
     for item in _as_list(raw_correct):
         text = str(item).strip()
-        for option in options:
-            if text in (option["id"], option["label"]):
-                correct.append(option["id"])
-                break
+        resolved = _resolve_item_id(text, options)
+        if resolved != "__invalid__":
+            correct.append(resolved)
     payload["correctOptionIds"] = correct
 
 
@@ -554,26 +543,17 @@ def _normalize_ordering(payload: dict) -> None:
     raw_order = payload.get("correctOrder") or payload.get("correctAnswer")
     if isinstance(raw_order, str):
         raw_order = [part for part in re.split(r"[,，、;；\s]+", raw_order) if part]
-    order: list[str] = []
-    for item in _as_list(raw_order):
-        text = str(item).strip().strip("[]")
-        for entry in items:
-            if text in (entry["id"], entry["label"]):
-                order.append(entry["id"])
-                break
-    payload["correctOrder"] = order
+    payload["correctOrder"] = [
+        _resolve_item_id(str(item).strip().strip("[]"), items)
+        for item in _as_list(raw_order)
+    ]
 
 
 def _has_answer(payload: dict) -> bool:
-    return bool(
-        payload.get("correctAnswer")
-        or payload.get("answer")
-        or payload.get("acceptedAnswers")
-        or payload.get("expectedOutput")
-        or payload.get("correctOptionIds")
-        or payload.get("correctOrder")
-        or payload.get("blanks")
-    )
+    return any(key in payload and payload[key] not in (None, "", []) for key in (
+        "correctAnswer", "answer", "acceptedAnswers", "expectedOutput",
+        "correctOptionIds", "correctOrder", "blanks", "value",
+    ))
 
 
 def _normalize_activity_keys(data: dict) -> dict:
@@ -747,7 +727,7 @@ def _repair_activity_data(
     """把模型输出的活动对象补齐为协议可校验的形态；无法安全修复时返回 None。"""
     if not isinstance(data, dict):
         return None
-    data = _normalize_activity_keys(dict(data))
+    data = _normalize_activity_keys(deepcopy(data))
     activity_type = str(data.get("type") or "").upper()
     if activity_type not in ACTIVITY_TYPES:
         return None
@@ -787,6 +767,8 @@ def _repair_activity_data(
         evaluation = dict(evaluation)
         if evaluation.get("mode") not in EVALUATION_MODES_BY_TYPE[activity_type]:
             evaluation["mode"] = DEFAULT_EVALUATION_MODE[activity_type]
+    if evaluation.get("mode") == "RUBRIC_AI" and not evaluation.get("criteria"):
+        evaluation["criteria"] = [{"id": "c1", "description": rubric[:1000]}]
     data["evaluation"] = evaluation
 
     if activity_type == "MULTIPLE_CHOICE":
@@ -838,6 +820,7 @@ def build_definition_from_task(
     knowledge_point_id: int,
     point_title: str = "",
     allowed_material_ids: set[int] | None = None,
+    strict: bool = False,
 ) -> tuple[TeachingActivityDefinition, list[str]]:
     """优先使用模型给出的结构化 activity；失败时记录原因并安全降级。
 
@@ -864,6 +847,8 @@ def build_definition_from_task(
             if repaired is not None:
                 try:
                     definition = TeachingActivityDefinition.model_validate(repaired)
+                    if strict and allowed_material_ids is not None and set(all_material_ids(definition)) - allowed_material_ids:
+                        raise ValueError("素材不属于当前课程或已删除")
                     if allowed_material_ids is not None:
                         definition, material_warnings = sanitize_materials(
                             definition, allowed_ids=allowed_material_ids
@@ -873,11 +858,18 @@ def build_definition_from_task(
                             definition.meta["materialWarnings"] = material_warnings
                     if warnings:
                         definition.meta["warnings"] = warnings
+                    if stage == "VERIFY":
+                        definition.evaluation.allow_hints = False
+                        definition.evaluation.max_hints = 0
+                        definition.evaluation.hint_penalty = "BLOCK_INDEPENDENT"
                     return definition, warnings
                 except Exception as exc:  # noqa: BLE001 - 交给统一降级
-                    warnings.append(f"结构化活动校验失败：{exc}")
+                    warnings.append("结构化活动校验失败（字段、答案或素材引用无效）")
             else:
                 warnings.append("结构化活动缺少必要字段或类型不受支持")
+
+    if strict:
+        raise ValueError("；".join(warnings) or "v2 教学需要结构化 activity，模型未提供")
 
     definition = definition_from_task(
         instruction=task.instruction,
@@ -897,11 +889,37 @@ def build_definition_from_task(
 
 
 def all_material_ids(definition: TeachingActivityDefinition) -> list[int]:
-    ids = [item.material_id for item in definition.materials]
-    for block in definition.content:
-        if block.kind in ("image", "audio", "video"):
-            ids.append(block.material_id)
-    return ids
+    ids: set[int] = set()
+    def visit(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("materialId", "material_id") and isinstance(item, int) and item > 0:
+                    ids.add(item)
+                visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+        elif isinstance(value, str):
+            ids.update(int(i) for i in re.findall(r"material://([1-9][0-9]*)", value))
+    visit(definition.model_dump(by_alias=True))
+    return sorted(ids)
+
+
+def public_definition(definition: dict) -> dict:
+    """Never ship grading answers or VERIFY hints to the browser; DB stays intact."""
+    value = deepcopy(definition)
+    secret_keys = {"correctoptionids", "correctorder", "correctanswer", "acceptedanswers", "answer", "answers", "expectedoutput", "value", "hint"}
+    def redact(item):
+        if isinstance(item, dict):
+            return {k: redact(v) for k, v in item.items() if re.sub(r"[^a-z]", "", k.lower()) not in secret_keys}
+        if isinstance(item, list):
+            return [redact(v) for v in item]
+        return item
+    value["interaction"] = redact(value.get("interaction", {}))
+    # Legacy rubrics and generator diagnostics may themselves include the answer.
+    value["evaluation"] = {k: v for k, v in value.get("evaluation", {}).items() if k != "criteria"}
+    value["meta"] = {k: v for k, v in value.get("meta", {}).items() if k in ("legacyTask", "degraded", "fallbackReason", "requestedType", "warnings", "materialWarnings", "generatedBy")}
+    return value
 
 
 def sanitize_materials(
@@ -938,14 +956,88 @@ def _normalize_text(value: str) -> str:
     return " ".join(value.strip().strip(_STRIP_CHARS).casefold().split())
 
 
+_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+
+
 def _parse_number(value: str) -> float | None:
-    match = re.search(r"-?\d+(?:\.\d+)?", value.replace(",", "").replace("，", ""))
-    if not match:
+    """A whole finite scalar, never the first digit of an equation or explanation."""
+    raw = str(value).strip()
+    if not re.fullmatch(_NUMBER, raw):
         return None
     try:
-        return float(match.group(0))
-    except ValueError:
+        number = float(raw)
+        return number if math.isfinite(number) else None
+    except (ValueError, OverflowError):
         return None
+
+
+def _student_number(text: str) -> float | None:
+    direct = _parse_number(text)
+    if direct is not None:
+        return direct
+    # UI sends a clearly labelled final value followed by optional working.
+    assignment = re.fullmatch(rf"[a-zA-Z]\s*=\s*({_NUMBER})", text.strip())
+    if assignment:
+        return _parse_number(assignment.group(1))
+    match = re.match(rf"^(?:答案|结果|最终答案|answer|result)\s*[：:]\s*({_NUMBER})\s*(?:\n|$)", text, re.I)
+    return _parse_number(match.group(1)) if match else None
+
+
+def _validate_payload(definition):
+    payload = definition.interaction.payload
+    mode = definition.evaluation.mode
+    def ids(items, label, minimum=1):
+        if not isinstance(items, list) or not minimum <= len(items) <= 40:
+            raise ValueError(f"{label} 数量无效")
+        if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip() or len(item["id"]) > 64 or not isinstance(item.get("label"), str) or not item["label"].strip() for item in items):
+            raise ValueError(f"{label} 需要非空 id/label")
+        result = [item["id"] for item in items]
+        if len(set(result)) != len(result):
+            raise ValueError(f"{label} id 不能重复")
+        return result
+    if definition.interaction.input_kind == "CHOICE":
+        options = ids(payload.get("options"), "选项", 2)
+        correct = payload.get("correctOptionIds")
+        if not isinstance(correct, list) or not correct or any(not isinstance(i, str) for i in correct) or len(set(correct)) != len(correct) or not set(correct) <= set(options):
+            raise ValueError("标准选项必须唯一且属于选项集合")
+    if definition.type == "FILL_IN_BLANK":
+        blanks = payload.get("blanks")
+        ids(blanks, "填空")
+        for blank in blanks:
+            answers = blank.get("acceptedAnswers")
+            if not isinstance(answers, list) or not answers or any(not isinstance(i, str) or not i.strip() for i in answers):
+                raise ValueError("填空必须有可接受答案字符串列表")
+    if definition.type == "STEP_ORDERING" or definition.interaction.input_kind == "HOTSPOT_ORDER":
+        items = ids(payload.get("hotspots" if definition.interaction.input_kind == "HOTSPOT_ORDER" else "items"), "排序项", 2)
+        order = payload.get("correctOrder")
+        if not isinstance(order, list) or any(not isinstance(i, str) for i in order) or len(order) != len(items) or set(order) != set(items):
+            raise ValueError("correctOrder 必须是所有排序项的排列")
+    if mode == "NUMERIC":
+        expected = _expected_answers(payload)
+        if not expected or any(_parse_number(item) is None for item in expected):
+            raise ValueError("计算题标准答案必须是有限数值")
+        try:
+            tolerance = float(payload.get("tolerance", 1e-6))
+        except (TypeError, ValueError):
+            raise ValueError("tolerance 必须是非负有限数值") from None
+        if not math.isfinite(tolerance) or tolerance < 0:
+            raise ValueError("tolerance 必须是非负有限数值")
+    if mode == "RUBRIC_AI":
+        if not definition.evaluation.criteria:
+            raise ValueError("开放活动必须包含评价标准")
+        if any(key in payload for key in ("answer", "correctAnswer", "acceptedAnswers", "correctOptionIds", "expectedOutput", "correctOrder")):
+            raise ValueError("开放活动使用评价标准，不能伪造唯一标准答案")
+    if mode in ("EXACT", "NORMALIZED") and not _has_answer(payload):
+        raise ValueError("确定性活动必须保存标准答案")
+
+
+def _resolve_item_id(token: str, items: list[dict]) -> str:
+    # IDs are canonical. A label on an earlier item must never steal a later ID.
+    for item in items:
+        if token == str(item.get("id")):
+            return str(item["id"])
+    matches = [str(item["id"]) for item in items if token == str(item.get("label"))]
+    return matches[0] if len(matches) == 1 else "__invalid__"
 
 
 def _choice_ids(text: str, options: list[dict]) -> list[str]:
@@ -956,22 +1048,29 @@ def _choice_ids(text: str, options: list[dict]) -> list[str]:
         tokens = [item for item in re.split(r"[,，、;；\s]+", text.strip()) if item]
     selected: list[str] = []
     for token in tokens:
-        for option in options:
-            if token in (str(option.get("id")), str(option.get("label"))):
-                if str(option.get("id")) not in selected:
-                    selected.append(str(option.get("id")))
-                break
+        selected.append(_resolve_item_id(token, options))
+    if len(selected) != len(set(selected)):
+        selected.append("__invalid__")
     return selected
 
 
 def _blank_values(text: str, blanks: list[dict]) -> list[str]:
+    parts = [item.strip() for item in re.split(r"[\uFF1B;\n|]+", text) if item.strip()]
+    used: set[int] = set()
     values: list[str] = []
     for blank in blanks:
         label = str(blank.get("label") or "")
-        match = re.search(rf"{re.escape(label)}\s*[：:]\s*([^；;\n|]+)", text)
-        values.append(match.group(1).strip() if match else "")
-    if blanks and not any(values):
-        parts = [item.strip() for item in re.split(r"[；;\n|]+", text) if item.strip()]
+        value = ""
+        for index, part in enumerate(parts):
+            if index in used:
+                continue
+            match = re.fullmatch(rf"{re.escape(label)}\s*[\uFF1A:]\s*(.+)", part)
+            if match:
+                used.add(index)
+                value = match.group(1).strip()
+                break
+        values.append(value)
+    if blanks and not used:
         if len(parts) == len(blanks):
             values = parts
         elif len(blanks) == 1:
@@ -993,23 +1092,14 @@ def _ordered_ids(text: str, items: list[dict]) -> list[str]:
             tokens = [item for item in re.split(r"[,，、;；]+", text.strip()) if item.strip()]
     result: list[str] = []
     for token in tokens:
-        for item in items:
-            if token in (str(item.get("id")), str(item.get("label"))):
-                if str(item.get("id")) not in result:
-                    result.append(str(item.get("id")))
-                break
+        result.append(_resolve_item_id(token, items))
     return result
 
 
 def _expected_answers(payload: dict) -> list[str]:
-    raw = (
-        payload.get("acceptedAnswers")
-        or payload.get("correctAnswer")
-        or payload.get("answer")
-        or payload.get("expectedOutput")
-        or payload.get("value")
-    )
+    raw = next((payload[key] for key in ("acceptedAnswers", "correctAnswer", "answer", "expectedOutput", "value") if key in payload and payload[key] not in (None, "", [])), None)
     return [str(item) for item in _as_list(raw) if str(item).strip()]
+
 
 
 def evaluate_deterministic(
@@ -1021,7 +1111,7 @@ def evaluate_deterministic(
         return None
     text = (student_input or "").strip()
     payload = definition.interaction.payload
-    threshold = definition.evaluation.pass_threshold
+    normalize = _normalize_text if mode == "NORMALIZED" else lambda value: value.strip()
     score = 0.0
     note = ""
     expected_text = ""
@@ -1040,7 +1130,7 @@ def evaluate_deterministic(
         selected = set(_choice_ids(text, options))
         if selected and selected == correct:
             score = 1.0
-        elif selected and selected & correct:
+        elif selected and selected < correct:
             score = len(selected & correct) / max(len(correct), 1)
         expected_text = "、".join(
             label for option in options if str(option.get("id")) in correct
@@ -1052,41 +1142,39 @@ def evaluate_deterministic(
         hits = 0
         expected_parts: list[str] = []
         for blank, value in zip(blanks, values):
-            accepted = {_normalize_text(str(item)) for item in blank.get("acceptedAnswers") or []}
+            accepted = {normalize(str(item)) for item in blank.get("acceptedAnswers") or []}
             if accepted:
                 expected_parts.append(str((blank.get("acceptedAnswers") or [""])[0]))
-            if _normalize_text(value) in accepted:
+            if normalize(value) in accepted:
                 hits += 1
         score = hits / max(len(blanks), 1)
         expected_text = "；".join(expected_parts)
-    elif definition.type == "STEP_ORDERING":
-        items = payload.get("items") or []
+    elif definition.type == "STEP_ORDERING" or definition.interaction.input_kind == "HOTSPOT_ORDER":
+        items = payload.get("hotspots" if definition.interaction.input_kind == "HOTSPOT_ORDER" else "items") or []
         correct = [str(item) for item in payload.get("correctOrder") or []]
         answered = _ordered_ids(text, items)
         hits = sum(1 for index, item in enumerate(answered) if index < len(correct) and item == correct[index])
-        score = hits / max(len(correct), 1)
+        score = hits / max(len(correct), 1) if len(answered) == len(correct) and len(set(answered)) == len(answered) else 0.0
         expected_text = " → ".join(
             str(item.get("label") or item.get("id"))
-            for item in items
-            if str(item.get("id")) in correct
+            for item_id in correct
+            for item in items if str(item.get("id")) == item_id
         )
     elif definition.type == "CALCULATION":
         expected = _expected_answers(payload)
         expected_text = expected[0] if expected else ""
-        expected_number = _parse_number(expected_text) if expected else None
-        actual_number = _parse_number(text)
-        tolerance = float(payload.get("tolerance") or 1e-6)
-        if expected_number is not None and actual_number is not None:
-            score = 1.0 if abs(expected_number - actual_number) <= tolerance else 0.0
-        elif expected:
-            score = 1.0 if _normalize_text(text) in {_normalize_text(item) for item in expected} else 0.0
+        expected_numbers = [_parse_number(item) for item in expected]
+        actual_number = _student_number(text)
+        tolerance = float(payload.get("tolerance", 1e-6))
+        if actual_number is not None:
+            score = 1.0 if any(number is not None and abs(number - actual_number) <= tolerance for number in expected_numbers) else 0.0
     else:
         expected = _expected_answers(payload)
         expected_text = expected[0] if expected else ""
-        accepted = {_normalize_text(item) for item in expected}
-        score = 1.0 if accepted and _normalize_text(text) in accepted else 0.0
+        accepted = {normalize(item) for item in expected}
+        score = 1.0 if accepted and normalize(text) in accepted else 0.0
 
-    if score >= threshold:
+    if score == 1.0:
         verdict = "CORRECT"
         note = "回答与标准答案一致。"
     elif score > 0:

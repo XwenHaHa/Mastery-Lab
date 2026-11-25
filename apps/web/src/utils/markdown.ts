@@ -7,7 +7,7 @@
  *
  * 支持：标题、段落、代码围栏（带语言标识，常见语言有轻量高亮）、行内代码、粗体/斜体/删除线、
  * 有序与无序列表（含一层缩进嵌套）、引用、分隔线、表格、链接、图片、KaTeX 数学公式。
- * 图片只允许 http(s) 或站内材料地址（material://ID），其他来源降级为纯文本。
+ * 图片只接受 material://ID，由调用者通过服务端素材列表解析；未验证引用和外部图片降级为文本。
  * 不支持（也不打算支持）：裸 HTML、脚注、Mermaid——出现时按普通文本或代码显示。
  */
 
@@ -36,22 +36,21 @@ function safeHref(raw: string): string | null {
   return null
 }
 
-/** 只允许 http(s) 与站内材料地址；material://ID 重写为材料读取接口。 */
-function safeImageSrc(raw: string): string | null {
-  const src = raw.trim()
-  if (!src) return null
-  if (/^https?:\/\//i.test(src)) return src
-  if (/^\/api\/v1\/materials\/\d+\/content$/.test(src)) return src
-  const material = /^material:\/\/(\d+)$/i.exec(src)
-  return material ? `/api/v1/materials/${material[1]}/content` : null
+export interface MarkdownOptions {
+  /** Resolve only verified material:// references; no remote images by default. */
+  resolveImage?: (reference: string) => string | null
+  allowLinks?: boolean
 }
 
-function renderImage(alt: string, rawSrc: string): string | null {
-  const src = safeImageSrc(rawSrc)
-  if (!src) return null
+function renderImage(alt: string, rawSrc: string, options: MarkdownOptions): string {
+  const isMaterial = /^material:\/\/[1-9]\d*$/.test(rawSrc)
+  const src = isMaterial ? options.resolveImage?.(rawSrc) : null
   const safeAlt = escapeHtml(alt)
-  const safeSrc = escapeHtml(src)
-  return `<figure class="md-image" style="margin:10px 0;"><img src="${safeSrc}" alt="${safeAlt}" loading="lazy" decoding="async" style="max-width:100%;height:auto;border-radius:6px;" />${alt ? `<figcaption style="color:var(--ml-text-3);font-size:12px;margin-top:4px;">${safeAlt}</figcaption>` : ''}</figure>`
+  if (!src) {
+    const reason = isMaterial ? '素材不可用' : '图片未加载（仅支持课程素材）'
+    return `<span class="md-image-unavailable">${reason}：${safeAlt} (${escapeHtml(rawSrc)})</span>`
+  }
+  return `<figure class="md-image"><img src="${escapeHtml(src)}" alt="${safeAlt}" loading="lazy" decoding="async" style="max-width:100%;height:auto" />${alt ? `<figcaption>${safeAlt}</figcaption>` : ''}</figure>`
 }
 
 /** 用 KaTeX 渲染公式；失败时返回 null，由调用方退回原始文本，绝不把错误 HTML 塞进页面。 */
@@ -71,11 +70,11 @@ function renderMath(expression: string, display: boolean): string | null {
   }
 }
 
-function renderInline(text: string): string {
+function renderInline(text: string, options: MarkdownOptions): string {
   // 先摘出图片，避免其中的 []() 被后续链接规则误处理
   const images: string[] = []
   let out = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt: string, src: string) => {
-    const html = renderImage(alt, src)
+    const html = renderImage(alt, src, options)
     if (!html) return match
     images.push(html)
     return `\u0000IMAGE${images.length - 1}\u0000`
@@ -101,7 +100,7 @@ function renderInline(text: string): string {
   out = escapeHtml(out)
 
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, href: string) => {
-    const safe = safeHref(href)
+    const safe = options.allowLinks === false ? null : safeHref(href)
     if (!safe) return label
     // label 来自已转义文本，不能再转义一次（会变成 &amp;amp;）；href 需要转义防止属性逃逸
     return `<a href="${escapeHtml(safe)}" target="_blank" rel="noreferrer noopener">${label}</a>`
@@ -128,7 +127,7 @@ const TABLE_DIVIDER = /^\s*\|?[\s:|-]+\|[\s:|-]*$/
 const DISPLAY_MATH = /^\s*\$\$/
 const IMAGE_LINE = /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/
 
-export function renderMarkdown(source: string): string {
+export function renderMarkdown(source: string, options: MarkdownOptions = {}): string {
   const lines = (source ?? '').replace(/\r\n?/g, '\n').split('\n')
   const html: string[] = []
   let index = 0
@@ -193,7 +192,7 @@ export function renderMarkdown(source: string): string {
     const heading = line.match(HEADING)
     if (heading) {
       const level = Math.min(heading[1].length + 1, 6) // 正文里的 # 视为二级，避免和页面标题打架
-      html.push(`<h${level}>${renderInline(heading[2].trim())}</h${level}>`)
+      html.push(`<h${level}>${renderInline(heading[2].trim(), options)}</h${level}>`)
       index += 1
       continue
     }
@@ -208,7 +207,7 @@ export function renderMarkdown(source: string): string {
     // ---- 独立图片 ----
     const image = line.match(IMAGE_LINE)
     if (image) {
-      const markup = renderImage(image[1], image[2])
+      const markup = renderImage(image[1], image[2], options)
       if (markup) {
         html.push(markup)
         index += 1
@@ -223,7 +222,7 @@ export function renderMarkdown(source: string): string {
         body.push(lines[index].replace(QUOTE, ''))
         index += 1
       }
-      html.push(`<blockquote>${renderMarkdown(body.join('\n'))}</blockquote>`)
+      html.push(`<blockquote>${renderMarkdown(body.join('\n'), options)}</blockquote>`)
       continue
     }
 
@@ -236,10 +235,10 @@ export function renderMarkdown(source: string): string {
         index += 1
       }
       const [head, ...body] = rows
-      const thead = `<thead><tr>${head.map((cell) => `<th>${renderInline(cell)}</th>`).join('')}</tr></thead>`
+      const thead = `<thead><tr>${head.map((cell) => `<th>${renderInline(cell, options)}</th>`).join('')}</tr></thead>`
       const tbody = body.length
         ? `<tbody>${body
-            .map((row) => `<tr>${row.map((cell) => `<td>${renderInline(cell)}</td>`).join('')}</tr>`)
+            .map((row) => `<tr>${row.map((cell) => `<td>${renderInline(cell, options)}</td>`).join('')}</tr>`)
             .join('')}</tbody>`
         : ''
       html.push(`<table>${thead}${tbody}</table>`)
@@ -250,7 +249,7 @@ export function renderMarkdown(source: string): string {
     const ul = line.match(UL)
     const ol = line.match(OL)
     if (ul || ol) {
-      const { markup, consumed } = collectList(lines, index)
+      const { markup, consumed } = collectList(lines, index, options)
       html.push(markup)
       index = consumed
       continue
@@ -262,7 +261,7 @@ export function renderMarkdown(source: string): string {
       paragraph.push(lines[index].trim())
       index += 1
     }
-    if (paragraph.length) html.push(`<p>${renderInline(paragraph.join(' '))}</p>`)
+    if (paragraph.length) html.push(`<p>${renderInline(paragraph.join(' '), options)}</p>`)
     else index += 1 // 防御：不认识的块也要前进，避免死循环
   }
 
@@ -293,7 +292,7 @@ function splitRow(line: string): string[] {
 }
 
 /** 收集从 start 开始的一段（可嵌套一层的）列表，返回 HTML 与下一行下标。 */
-function collectList(lines: string[], start: number): { markup: string; consumed: number } {
+function collectList(lines: string[], start: number, options: MarkdownOptions): { markup: string; consumed: number } {
   const ordered = Boolean(lines[start].match(OL))
   const items: { indent: number; text: string; children: string[] }[] = []
   let index = start
@@ -322,7 +321,7 @@ function collectList(lines: string[], start: number): { markup: string; consumed
     const indent = match[1].length
     const text = match[2]
     if (indent >= 2 && items.length) {
-      items[items.length - 1].children.push(`<li>${renderInline(text)}</li>`)
+      items[items.length - 1].children.push(`<li>${renderInline(text, options)}</li>`)
     } else {
       items.push({ indent, text, children: [] })
     }
@@ -333,7 +332,7 @@ function collectList(lines: string[], start: number): { markup: string; consumed
   const markup = `<${tag}>${items
     .map((item) => {
       const children = item.children.length ? `<${tag}>${item.children.join('')}</${tag}>` : ''
-      return `<li>${renderInline(item.text)}${children}</li>`
+      return `<li>${renderInline(item.text, options)}${children}</li>`
     })
     .join('')}</${tag}>`
   return { markup, consumed: index }

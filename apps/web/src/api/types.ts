@@ -428,6 +428,7 @@ export interface TeachingState {
   completedStages: TeachingStage[]
   currentQuestion: string | null
   currentActivity?: CurrentActivity | null
+  lastActivity?: CurrentActivity | null
   pairStep: number
   pairTotalSteps: number
   checkAttempts: number

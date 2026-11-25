@@ -44,7 +44,7 @@ def test_activity_recommendation_matches_subject_and_stage():
     assert prompt_assembler.recommend_activity_type("math", "DEMONSTRATE") == "FORMULA_DERIVATION"
     assert prompt_assembler.recommend_activity_type("theory", "DEMONSTRATE") == "DIAGRAM_WALKTHROUGH"
     assert prompt_assembler.recommend_activity_type("language", "INTERACT") == "FILL_IN_BLANK"
-    assert prompt_assembler.recommend_activity_type("practice", "VERIFY") == "PRACTICAL_TASK"
+    assert prompt_assembler.recommend_activity_type("practice", "VERIFY") == "SHORT_ANSWER"
 
 
 def test_teaching_messages_follow_required_order(db, seeded):
@@ -110,7 +110,7 @@ def test_teaching_messages_follow_required_order(db, seeded):
 def test_math_and_language_demo_prompts_recommend_matching_activity(db):
     cases = [
         ("高等数学", "导数", "函数 极限 求导 证明", "FORMULA_DERIVATION"),
-        ("商务英语", "问候", "单词 语法 听力 口语", "AUDIO_EXERCISE"),
+        ("商务英语", "问候", "单词 语法 听力 口语", "CONVERSATION"),
         ("Python 入门", "循环", "代码 变量 循环", "CODE_DEMO"),
     ]
     for course_title, point_title, content, expected in cases:
@@ -165,3 +165,12 @@ def test_free_chat_messages_use_same_role_and_subject_strategy(db):
     assert "[学科策略]" in messages[1]["content"]
     assert messages[-1]["role"] == "user"
     assert "开始讲解" in messages[-1]["content"]
+
+
+def test_recommendations_do_not_require_unavailable_browser_capabilities():
+    for subject in ("programming", "math", "language", "theory", "practice"):
+        for stage in ("EXPLAIN", "DEMONSTRATE", "INTERACT", "PRACTICE", "VERIFY", "REVIEW"):
+            assert prompt_assembler.recommend_activity_type(subject, stage) != "PRACTICAL_TASK"
+    assert prompt_assembler.recommend_activity_type("programming", "INTERACT") == "CODE_DEMO"
+    assert prompt_assembler.recommend_activity_type("math", "PRACTICE") == "FORMULA_DERIVATION"
+    assert prompt_assembler.recommend_activity_type("math", "VERIFY") == "FORMULA_DERIVATION"

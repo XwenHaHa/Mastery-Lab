@@ -1,10 +1,10 @@
-"""教学活动实例双写与读取（P1.6-B/E）。
+"""教学活动实例生成、评价与只读投影（P1.7）。
 
-原则：只追加、不覆盖历史。
-- 任务生成时把 TeachingTask 适配为 `SHORT_ANSWER` 活动实例；
+原则：保留历史活动；同一活动保存最后一次评价，消息/操作历史另存。
+- v1 五字段兼容适配，v2 要求严格结构化活动；
 - 评价时把结果写回同一条实例；
 - P1.6-E 起教学状态只读当前活动，供前端通用活动渲染器展示；
-- 任何写活动失败都只记日志，不回滚教学质量数据。
+- 活动与教学状态在同一事务写入，任一失败必须回滚；历史活动不删除。
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.response import ValidationError
 from ..db.models import ChatMessage, TeachingActivityInstance, TeachingOperation, TeachingProgress
 from ..schemas.teaching import TeachingJudgment, TeachingTask
 from . import activity_protocol, classroom_service, material_library
@@ -44,7 +45,7 @@ def record_task(
     operation: TeachingOperation,
     task: TeachingTask,
 ) -> TeachingActivityInstance | None:
-    """把一次题目生成写成活动实例；失败不影响教学主流程。"""
+    """活动写入是教学事务的一部分；失败不得推进状态。"""
     try:
         course, point = _entities(db, progress)
         definition, warnings = activity_protocol.build_definition_from_task(
@@ -53,7 +54,11 @@ def record_task(
             knowledge_point_id=point.id,
             point_title=point.title,
             allowed_material_ids=material_library.material_ids_for_course(db, course.id),
+            strict=task.activity is not None or progress.pipeline_version >= 2,
         )
+        definition.source = [activity_protocol.SourceRef(
+            course_file=(course.source_file or "")[:400], section_path=point.title[:400],
+        )]
         if warnings:
             logger.warning(
                 "教学活动已降级或清洗 session=%s operation=%s: %s",
@@ -80,9 +85,9 @@ def record_task(
             db.add(instance)
             db.flush()
         return instance
-    except Exception:  # noqa: BLE001 - 活动双写是审计增强，不能破坏旧教学流程
-        logger.exception("教学活动双写失败 session=%s operation=%s", progress.session_id, operation.id)
-        return None
+    except Exception:  # noqa: BLE001 - 活动写入失败必须让调用者回滚整个教学事务
+        # The caller's transaction must roll back progress, message and activity together.
+        raise ValidationError("教学活动校验或保存失败，本阶段未完成，请重新生成") from None
 
 
 def record_evaluation(
@@ -108,10 +113,23 @@ def record_evaluation(
             return None
         answer = db.get(ChatMessage, operation.user_message_id) if operation.user_message_id else None
         passed = judgment.evaluation in ("CORRECT", "PASSED")
+        result_data = judgment.model_dump()
+        definition = definition_for_question(db, progress.session_id, operation.question_message_id)
+        deterministic = activity_protocol.evaluate_deterministic(definition, answer.content if answer else "") if definition else None
+        if deterministic is not None:
+            result_data.update(deterministic.model_dump(by_alias=True))
+            result_data["evaluatedBy"] = "server"
+        else:
+            result_data["evaluatedBy"] = "model"
+        # Final server judgment is authoritative (evidence/hints can override a suggestion).
+        result_data["verdict"] = judgment.evaluation
+        result_data["feedback"] = judgment.feedback
         with db.begin_nested():
+            if instance.answer_message_id is not None and instance.answer_message_id != operation.user_message_id:
+                instance.attempt_no += 1
             instance.status = STATUS_COMPLETED if passed else STATUS_ACTIVE
             instance.student_input = (answer.content if answer else "")[:8000]
-            instance.result_json = judgment.model_dump_json()
+            instance.result_json = json.dumps(result_data, ensure_ascii=False)
             instance.ai_feedback = judgment.feedback[:6000]
             instance.hint_count = progress.verify_hint_count if operation.stage == "VERIFY" else progress.hint_count
             instance.answer_message_id = operation.user_message_id
@@ -121,8 +139,7 @@ def record_evaluation(
             db.flush()
         return instance
     except Exception:  # noqa: BLE001
-        logger.exception("教学活动评价回写失败 session=%s operation=%s", progress.session_id, operation.id)
-        return None
+        raise ValidationError("活动评价保存失败，本阶段未推进，请重试") from None
 
 
 def _instance_for_question(
@@ -151,39 +168,48 @@ def activity_type_for_question(
         return None
 
 
+def instance_payload(db: Session, instance: TeachingActivityInstance) -> dict:
+    raw = json.loads(instance.definition_json or "{}")
+    # Read old schema-1 definitions without re-validating stricter new generation rules.
+    def ids(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("materialId", "material_id") and isinstance(item, int):
+                    yield item
+                yield from ids(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from ids(item)
+        elif isinstance(value, str):
+            import re
+            yield from (int(i) for i in re.findall(r"material://([1-9][0-9]*)", value))
+    return {
+        "id": instance.id, "activityType": instance.activity_type,
+        "stage": instance.stage, "status": instance.status,
+        "attemptNo": instance.attempt_no, "hintCount": instance.hint_count,
+        "definition": activity_protocol.public_definition(raw),
+        "materials": material_library.resolve_material_refs(db, list(ids(raw)), instance.course_id),
+        "studentInput": instance.student_input,
+        "result": (json.loads(instance.result_json or "{}") or None),
+        "aiFeedback": instance.ai_feedback,
+    }
+
+
 def current_activity_payload(db: Session, progress: TeachingProgress) -> dict | None:
-    """返回当前待答活动的只读视图；没有实例时返回 None，前端回退到 textarea。"""
-    question_message_id = getattr(progress, "question_message_id", None)
-    if not question_message_id:
-        return None
-    try:
-        instance = _instance_for_question(db, progress.session_id, question_message_id)
-        if instance is None:
-            return None
-        definition = json.loads(instance.definition_json or "{}")
-        material_ids: list[int] = []
-        for block in definition.get("content") or []:
-            if block.get("kind") in ("image", "audio", "video") and block.get("materialId"):
-                material_ids.append(int(block["materialId"]))
-        for item in definition.get("materials") or []:
-            if item.get("materialId"):
-                material_ids.append(int(item["materialId"]))
-        return {
-            "id": instance.id,
-            "activityType": instance.activity_type,
-            "stage": instance.stage,
-            "status": instance.status,
-            "attemptNo": instance.attempt_no,
-            "hintCount": instance.hint_count,
-            "definition": definition,
-            "materials": material_library.resolve_material_refs(db, material_ids, instance.course_id),
-            "studentInput": instance.student_input,
-            "result": json.loads(instance.result_json or "{}") if instance.result_json else None,
-            "aiFeedback": instance.ai_feedback,
-        }
-    except Exception:  # noqa: BLE001 - 渲染增强失败时回退旧输入框
-        logger.exception("读取当前教学活动失败 session=%s", progress.session_id)
-        return None
+    instance = _instance_for_question(db, progress.session_id, progress.question_message_id)
+    return instance_payload(db, instance) if instance else None
+
+
+def history_payload(db: Session, session_id: int, limit: int = 100) -> list[dict]:
+    instances = db.scalars(select(TeachingActivityInstance).where(
+        TeachingActivityInstance.session_id == session_id
+    ).order_by(TeachingActivityInstance.id.desc()).limit(limit)).all()
+    return [instance_payload(db, item) for item in reversed(instances)]
+
+
+def last_activity_payload(db: Session, progress: TeachingProgress) -> dict | None:
+    items = history_payload(db, progress.session_id, limit=1)
+    return items[0] if items else None
 
 
 def definition_for_question(
@@ -197,9 +223,9 @@ def definition_for_question(
         return activity_protocol.TeachingActivityDefinition.model_validate(
             json.loads(instance.definition_json or "{}")
         )
-    except Exception:  # noqa: BLE001 - 旧数据或损坏定义不影响文字评价回退
-        logger.exception("解析活动定义失败 session=%s instance=%s", session_id, instance.id)
-        return None
+    except Exception:  # noqa: BLE001 - 历史仍可读，但不能把无效活动静默变成模型考试
+        logger.warning("旧活动定义无法按新契约解析 session=%s instance=%s", session_id, instance.id)
+        raise ValidationError("当前活动定义不支持安全评价，请让老师重新生成；历史内容已保留") from None
 
 
 def current_definition(

@@ -1,76 +1,107 @@
-"""课程素材库（P1.6-G）。
+"""Course-owned media storage; never trust client paths, MIME or material IDs.
 
-只允许图片、音频、视频；文件由服务端重命名落盘在 data/materials/<course_id>/。
-教学活动和 Markdown 通过 material_id 引用，避免任意外链、base64 内联和路径穿越。
+Deletion stages files alongside the originals before a single DB commit. Ordinary
+I/O/DB failures restore the files and roll back the rows. Historical activity JSON
+is never rewritten. This is compensation, not a crash-atomic filesystem/DB commit.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
 import uuid
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import UploadFile
-from sqlalchemy import select
+from sqlalchemy import Integer, String, cast, func, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
-from ..db.models import Course, Material
+from ..db.models import AppSetting, Course, Material, TeachingActivityInstance
 from .materials import MaterialError
 
+logger = logging.getLogger(__name__)
 CHUNK = 1024 * 1024
 MAX_NAME_LEN = 160
+HEADER_BYTES = 4096
 
 
 def _safe_name(raw: str) -> str:
-    name = Path(raw or "asset").name
-    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip() or "asset"
+    # Handle Windows paths on every OS; this name is never used for storage.
+    name = (raw or "asset").replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "", name).strip().rstrip(". ") or "asset"
+    if re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", name.split(".")[0]):
+        name = "_" + name
     if len(name) > MAX_NAME_LEN:
-        stem, dot, suffix = name.rpartition(".")
-        name = (stem[: MAX_NAME_LEN - len(suffix) - 1] + "." + suffix) if dot else name[:MAX_NAME_LEN]
+        suffix = Path(name).suffix
+        name = name[: MAX_NAME_LEN - len(suffix)] + suffix if len(suffix) <= 10 else name[:MAX_NAME_LEN]
     return name
 
 
 def _is_png(data: bytes) -> bool:
-    return data.startswith(b"\x89PNG\r\n\x1a\n")
+    return (
+        len(data) >= 33 and data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        and int.from_bytes(data[16:20], "big") > 0 and int.from_bytes(data[20:24], "big") > 0
+    )
 
 
 def _is_jpg(data: bytes) -> bool:
-    return data.startswith(b"\xff\xd8\xff")
+    return len(data) >= 12 and data.startswith(b"\xff\xd8\xff") and data[3] not in (0, 0xFF)
 
 
 def _is_gif(data: bytes) -> bool:
-    return data.startswith(b"GIF8")
+    return (
+        len(data) >= 13 and data[:6] in (b"GIF87a", b"GIF89a")
+        and int.from_bytes(data[6:8], "little") > 0 and int.from_bytes(data[8:10], "little") > 0
+    )
 
 
 def _is_webp(data: bytes) -> bool:
-    return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return (
+        len(data) >= 20 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        and int.from_bytes(data[4:8], "little") >= 12 and data[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
+    )
 
 
 def _is_mp3(data: bytes) -> bool:
-    return data.startswith(b"ID3") or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0)
+    if data.startswith(b"ID3"):
+        return len(data) >= 10 and data[3] in (2, 3, 4) and all(byte < 128 for byte in data[6:10])
+    return (
+        len(data) >= 4 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0
+        and (data[1] >> 3) & 3 != 1 and (data[1] >> 1) & 3 != 0
+        and data[2] >> 4 not in (0, 15) and (data[2] >> 2) & 3 != 3
+    )
 
 
 def _is_wav(data: bytes) -> bool:
-    return data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+    return (
+        len(data) >= 36 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+        and int.from_bytes(data[4:8], "little") >= 28 and b"fmt " in data[12:]
+    )
 
 
 def _is_ogg(data: bytes) -> bool:
-    return data.startswith(b"OggS")
+    return len(data) >= 27 and data.startswith(b"OggS\x00") and len(data) >= 27 + data[26]
 
 
 def _is_ftyp(data: bytes) -> bool:
-    return data[4:8] == b"ftyp"
+    return (
+        len(data) >= 16 and data[4:8] == b"ftyp" and int.from_bytes(data[:4], "big") >= 16
+        and data[8:12] in (b"isom", b"iso2", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1",
+                            b"M4A ", b"M4B ", b"M4V ", b"MSNV", b"dash", b"qt  ")
+    )
 
 
 def _is_webm(data: bytes) -> bool:
-    return data.startswith(b"\x1a\x45\xdf\xa3")
+    return data.startswith(b"\x1a\x45\xdf\xa3") and b"\x42\x82\x84webm" in data
 
 
-# suffix -> (kind, mime, validator)
+# Extension -> canonical response MIME; never echo an untrusted Content-Type.
 ALLOWED: dict[str, tuple[str, str, Callable[[bytes], bool]]] = {
     ".png": ("image", "image/png", _is_png),
     ".jpg": ("image", "image/jpeg", _is_jpg),
@@ -84,158 +115,276 @@ ALLOWED: dict[str, tuple[str, str, Callable[[bytes], bool]]] = {
     ".mp4": ("video", "video/mp4", _is_ftyp),
     ".webm": ("video", "video/webm", _is_webm),
 }
+MIME_ALIASES = {
+    "image/jpeg": {"image/jpg", "image/pjpeg"},
+    "audio/wav": {"audio/x-wav", "audio/wave", "audio/vnd.wave"},
+    "audio/mpeg": {"audio/mp3"},
+    "audio/ogg": {"application/ogg"},
+    "audio/mp4": {"audio/m4a", "audio/x-m4a"},
+}
 
 
-@dataclass
-class SavedAsset:
-    material: Material
-    absolute_path: Path
+def _require_course_id(course_id: int) -> None:
+    if type(course_id) is not int or course_id <= 0:
+        raise MaterialError("必须提供有效的课程上下文", status_code=422, code=2009)
 
 
-def _within_materials(path: Path) -> Path:
-    root = settings.materials_dir.resolve()
-    resolved = path.resolve()
-    if root not in resolved.parents and resolved != root:
-        raise MaterialError("素材路径超出允许的数据目录", status_code=400, code=2001)
-    return resolved
+def _relative_parts(relative_path: str) -> tuple[str, ...]:
+    normalized = relative_path.replace("\\", "/")
+    if (
+        not normalized or PurePosixPath(normalized).is_absolute() or PureWindowsPath(normalized).drive
+        or re.search(r'[\x00-\x1f\x7f<>:"|?*]', normalized)
+        or any(part in ("", ".", "..") or part.endswith((".", " ")) for part in normalized.split("/"))
+    ):
+        raise MaterialError("素材路径无效", status_code=400, code=2001)
+    return tuple(normalized.split("/"))
 
 
-def absolute_path(relative_path: str) -> Path:
-    if not relative_path:
-        raise MaterialError("素材路径为空", status_code=404, code=2002)
-    path = _within_materials(settings.data_dir / relative_path)
+def _checked_path(path: Path) -> Path:
+    # Anchor at the configured data root, not the resolved materials/course
+    # directory: accepting a redirected course directory would bypass ownership.
+    try:
+        if path.resolve() != path:
+            raise MaterialError("素材路径不允许链接或目录重定向", status_code=400, code=2001)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise MaterialError("素材路径无效", status_code=400, code=2001) from exc
+    return path
+
+
+def _course_folder(course_id: int) -> Path:
+    _require_course_id(course_id)
+    return _checked_path(settings.data_dir.resolve() / "materials" / str(course_id))
+
+
+def _asset_path(relative_path: str, *, course_id: int) -> Path:
+    _require_course_id(course_id)
+    parts = _relative_parts(relative_path)
+    if len(parts) != 3 or parts[:2] != ("materials", str(course_id)) or Path(parts[-1]).suffix.lower() not in ALLOWED:
+        raise MaterialError("素材路径不属于当前课程", status_code=400, code=2001)
+    return _checked_path(_course_folder(course_id) / parts[-1])
+
+
+def absolute_path(relative_path: str, *, course_id: int) -> Path:
+    path = _asset_path(relative_path, course_id=course_id)
     if not path.is_file():
         raise MaterialError("素材文件不存在，可能已被删除", status_code=404, code=2002)
     return path
 
 
-async def save_asset(
-    db: Session,
-    *,
-    course_id: int,
-    upload: UploadFile,
-    caption: str = "",
-) -> Material:
-    course = db.get(Course, course_id)
-    if course is None:
-        raise MaterialError("课程不存在", status_code=404, code=2003)
-
-    display_name = _safe_name(upload.filename or "")
-    suffix = Path(display_name).suffix.lower()
-    config = ALLOWED.get(suffix)
-    if config is None:
-        raise MaterialError(
-            f"不支持的素材类型 {suffix or '（无扩展名）'}；支持 PNG/JPEG/GIF/WebP、MP3/WAV/OGG/M4A、MP4/WebM",
-            status_code=415,
-            code=2004,
-        )
-    kind, mime_type, validator = config
-
-    folder = settings.materials_dir / str(course_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{uuid.uuid4().hex}{suffix}"
-
-    digest = hashlib.sha256()
-    size = 0
-    first = b""
+async def save_asset(db: Session, *, course_id: int, upload: UploadFile, caption: str = "") -> Material:
+    target: Path | None = None
+    committed = False
+    created = False
     try:
-        with target.open("wb") as handle:
-            while True:
-                chunk = await upload.read(CHUNK)
-                if not chunk:
-                    break
-                if not first:
-                    first = chunk[:64]
+        _require_course_id(course_id)
+        if db.get(Course, course_id) is None:
+            raise MaterialError("课程不存在", status_code=404, code=2003)
+        display_name = _safe_name(upload.filename or "")
+        suffix = Path(display_name).suffix.lower()
+        config = ALLOWED.get(suffix)
+        if config is None:
+            raise MaterialError("不支持的素材类型；支持 PNG/JPEG/GIF/WebP、MP3/WAV/OGG/M4A、MP4/WebM", status_code=415, code=2004)
+        kind, mime_type, validator = config
+        claimed = (upload.content_type or "").split(";", 1)[0].strip().lower()
+        if claimed not in {"", "application/octet-stream", mime_type} | MIME_ALIASES.get(mime_type, set()):
+            raise MaterialError("声明的 MIME 类型与文件扩展名不匹配", status_code=415, code=2010)
+        if len(caption or "") > 2000:
+            raise MaterialError("素材说明不能超过 2000 字", status_code=422, code=2011)
+        folder = _course_folder(course_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = _checked_path(folder / f"{uuid.uuid4().hex}{suffix}")
+        digest = hashlib.sha256()
+        size = 0
+        first = b""
+        with target.open("xb") as handle:
+            created = True
+            while chunk := await upload.read(CHUNK):
+                first += chunk[: max(0, HEADER_BYTES - len(first))]
                 size += len(chunk)
                 if size > settings.max_asset_bytes:
-                    raise MaterialError(
-                        f"素材超过 {settings.max_asset_bytes // (1024 * 1024)} MB 上限",
-                        status_code=413,
-                        code=2005,
-                    )
+                    raise MaterialError(f"素材超过 {settings.max_asset_bytes // (1024 * 1024)} MB 上限", status_code=413, code=2005)
                 digest.update(chunk)
                 handle.write(chunk)
-    except Exception:
-        target.unlink(missing_ok=True)
+        if size == 0:
+            raise MaterialError("素材文件为空（0 字节）", status_code=400, code=2006)
+        valid = validator(first)
+        if suffix in (".wav", ".webp"):
+            valid = valid and int.from_bytes(first[4:8], "little") + 8 <= size
+        if suffix in (".mp4", ".m4a"):
+            valid = valid and int.from_bytes(first[:4], "big") <= size
+        if not valid:
+            raise MaterialError("文件内容与扩展名不匹配，已拒绝保存", status_code=400, code=2007)
+        material = Material(
+            id=_material_id_high_water(db, allocate=True),
+            course_id=course_id, file_name=display_name,
+            relative_path=target.relative_to(settings.data_dir.resolve()).as_posix(),
+            mime_type=mime_type, kind=kind, size_bytes=size, sha256=digest.hexdigest(), caption=caption or "",
+        )
+        db.add(material)
+        db.commit()
+        committed = True
+        db.refresh(material)
+        return material
+    except BaseException:
+        db.rollback()
+        if target is not None and created and not committed:
+            target.unlink(missing_ok=True)
         raise
     finally:
         await upload.close()
 
-    if size == 0:
-        target.unlink(missing_ok=True)
-        raise MaterialError("素材文件为空（0 字节）", status_code=400, code=2006)
-    if not validator(first):
-        target.unlink(missing_ok=True)
-        raise MaterialError("文件内容与扩展名不匹配，已拒绝保存", status_code=400, code=2007)
 
-    relative = target.relative_to(settings.data_dir).as_posix()
-    material = Material(
-        course_id=course_id,
-        file_name=display_name,
-        relative_path=relative,
-        mime_type=mime_type,
-        kind=kind,
-        size_bytes=size,
-        sha256=digest.hexdigest(),
-        caption=(caption or "")[:2000],
-    )
-    try:
-        db.add(material)
-        db.commit()
-        db.refresh(material)
-    except Exception:
-        db.rollback()
-        target.unlink(missing_ok=True)
-        raise
-    return material
+
+def _material_id_high_water(db: Session, *, allocate: bool = False) -> int:
+    """SQLite rowids can be reused; preserve historical references without DDL.
+
+    The existing settings table stores a monotonically increasing ID, including
+    the largest legacy row before deletion. SQLite's atomic upsert also serializes
+    concurrent allocators. The caller commits this together with the material row.
+    """
+    floor = db.scalar(select(func.max(Material.id))) or 0
+    if db.get(AppSetting, "material_id_high_water") is None:
+        # Bootstrap once without changing schema 9 or rewriting any history.
+        # Walk nested diagram/media refs as well as top-level materials arrays.
+        for raw in db.scalars(select(TeachingActivityInstance.definition_json)):
+            try:
+                pending = [json.loads(raw or "{}")]
+            except (ValueError, RecursionError):
+                continue
+            while pending:
+                node = pending.pop()
+                if isinstance(node, dict):
+                    for key, value in node.items():
+                        if key in ("materialId", "material_id") and not isinstance(value, bool):
+                            if isinstance(value, int) or (isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 19):
+                                referenced = int(value)
+                                if 0 < referenced < (1 << 63):
+                                    floor = max(floor, referenced)
+                        elif isinstance(value, (dict, list)):
+                            pending.append(value)
+                elif isinstance(node, list):
+                    pending.extend(node)
+    statement = insert(AppSetting).values(
+        key="material_id_high_water", value=str(floor + int(allocate)),
+    ).on_conflict_do_update(
+        index_elements=[AppSetting.key],
+        set_={
+            "value": cast(func.max(cast(AppSetting.value, Integer), floor) + int(allocate), String),
+            "updated_at": func.current_timestamp(),
+        },
+    ).returning(AppSetting.value)
+    return int(db.scalar(statement))
 
 
 def list_assets(db: Session, course_id: int) -> list[Material]:
-    return list(
-        db.scalars(
-            select(Material).where(Material.course_id == course_id).order_by(Material.id.desc())
-        ).all()
-    )
+    _require_course_id(course_id)
+    return list(db.scalars(select(Material).where(Material.course_id == course_id).order_by(Material.id.desc())).all())
 
 
-def get_asset(db: Session, material_id: int) -> Material:
-    material = db.get(Material, material_id)
+def get_asset(db: Session, material_id: int, *, course_id: int) -> Material:
+    _require_course_id(course_id)
+    material = db.scalar(select(Material).where(Material.id == material_id, Material.course_id == course_id))
     if material is None:
         raise MaterialError("素材不存在", status_code=404, code=2008)
     return material
 
 
-def delete_asset(db: Session, material_id: int) -> None:
-    material = get_asset(db, material_id)
-    relative = material.relative_path
-    course_id = material.course_id
-    db.delete(material)
-    db.commit()
-    _remove_file(relative, course_id)
-
-
-def delete_course_assets(db: Session, course_id: int) -> None:
-    materials = list_assets(db, course_id)
-    for material in materials:
-        db.delete(material)
-    if materials:
+def update_caption(db: Session, material_id: int, *, course_id: int, caption: str) -> Material:
+    material = get_asset(db, material_id, course_id=course_id)
+    if not isinstance(caption, str) or len(caption) > 2000:
+        raise MaterialError("素材说明不能超过 2000 字", status_code=422, code=2011)
+    material.caption = caption
+    try:
         db.commit()
-    for material in materials:
-        _remove_file(material.relative_path, course_id)
+    except Exception:
+        db.rollback()
+        raise
+    return material
 
 
-def _remove_file(relative_path: str, course_id: int) -> None:
+@contextmanager
+def _delete_files_transaction(db: Session, paths: list[Path]) -> Iterator[None]:
+    """Stage -> mutate DB -> commit once -> purge; rollback restores staged files.
+
+    Purge failures after commit leave an unreachable .pending-delete file and a
+    warning, not an error falsely claiming the committed deletion was rolled back.
+    Process termination or a failed restore needs manual recovery; no automatic
+    startup cleanup is attempted because it could destroy still-referenced data.
+    """
+    staged: list[tuple[Path, Path]] = []
     try:
-        path = _within_materials(settings.data_dir / relative_path)
-    except MaterialError:
-        return
-    path.unlink(missing_ok=True)
-    folder = settings.materials_dir / str(course_id)
-    try:
-        if folder.is_dir() and not any(folder.iterdir()):
-            folder.rmdir()
-    except OSError:
-        pass
+        for path in dict.fromkeys(paths):
+            if not path.exists():
+                continue  # A missing legacy file must not prevent removing its row.
+            if not path.is_file():
+                raise MaterialError("素材路径不是文件", status_code=400, code=2001)
+            pending = path.with_name(f".{path.name}.{uuid.uuid4().hex}.pending-delete")
+            try:
+                path.rename(pending)
+            except OSError as exc:
+                raise MaterialError("文件正在使用或无法移动，请关闭占用程序后重试；删除未完成", status_code=409, code=2012) from exc
+            staged.append((path, pending))
+        yield
+        db.commit()
+    except BaseException:
+        try:
+            db.rollback()
+        finally:
+            for original, pending in reversed(staged):
+                try:
+                    pending.rename(original)
+                except OSError:
+                    logger.error("删除回滚时文件恢复失败，暂存文件已保留，需要手动恢复")
+        raise
+    for _, pending in staged:
+        try:
+            pending.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("删除已提交，但暂存文件清理失败；需清理 .pending-delete 文件")
+    for folder in {path.parent for path in paths}:
+        try:
+            folder.rmdir()  # Only remove the exact empty course/source directory.
+        except OSError:
+            pass
+
+
+def delete_asset(db: Session, material_id: int, *, course_id: int) -> None:
+    material = get_asset(db, material_id, course_id=course_id)
+    path = _asset_path(material.relative_path, course_id=course_id)
+    with _delete_files_transaction(db, [path]):
+        _material_id_high_water(db)
+        db.delete(material)
+
+
+@contextmanager
+def delete_course_assets(db: Session, course_id: int, *, source_file: str = "") -> Iterator[None]:
+    """Join course DB deletion with media/source cleanup in one compensated commit."""
+    materials = list_assets(db, course_id)
+    paths = [_asset_path(row.relative_path, course_id=course_id) for row in materials]
+    if source_file:
+        parts = _relative_parts(source_file)
+        if len(parts) != 3 or parts[0] != "courses":
+            raise MaterialError("教材路径超出允许的数据目录", status_code=400, code=2001)
+        # Legacy shared source references must remain available to other courses.
+        source_path = _checked_path(settings.data_dir.resolve().joinpath(*parts))
+        shared = False
+        for relative in db.scalars(select(Course.source_file).where(Course.id != course_id, Course.source_file != "")):
+            try:
+                candidate = settings.data_dir.resolve().joinpath(*_relative_parts(relative))
+                if candidate == source_path:
+                    shared = True
+                    break
+            except MaterialError:
+                continue
+        if not shared:
+            paths.append(source_path)
+    with _delete_files_transaction(db, paths):
+        # Reserve legacy historical refs before the course cascade removes them,
+        # even when its last material row was deleted before this upgrade.
+        _material_id_high_water(db)
+        for material in materials:
+            db.delete(material)
+        yield
 
 
 def payload(material: Material) -> dict:
@@ -247,57 +396,42 @@ def payload(material: Material) -> dict:
         "mimeType": material.mime_type,
         "sizeBytes": material.size_bytes,
         "caption": material.caption,
-        "url": f"{settings.api_prefix}/materials/{material.id}/content",
+        "url": f"{settings.api_prefix}/courses/{material.course_id}/materials/{material.id}/content",
         "createdAt": material.created_at.isoformat() if material.created_at else None,
     }
 
 
 def material_ids_for_course(db: Session, course_id: int) -> set[int]:
-    """当前课程拥有的素材 ID，用于活动定义归属校验（P1.7-A）。"""
-    return set(
-        db.scalars(select(Material.id).where(Material.course_id == course_id)).all()
-    )
+    """Course-owned IDs for activity validation (no cross-course lookups)."""
+    _require_course_id(course_id)
+    return set(db.scalars(select(Material.id).where(Material.course_id == course_id)).all())
 
 
 def resolve_material_refs(db: Session, material_ids: list[int], course_id: int) -> list[dict]:
-    """把活动引用的素材解析成前端可读的元数据；缺失或跨课程时 exists=false。
-
-    只读，不修改历史活动。删除素材后旧活动仍然保留定义，前端显示缺失占位。
-    """
+    """Read-only metadata; missing/unsafe/foreign files get identical placeholders."""
+    _require_course_id(course_id)
     unique = sorted({int(item) for item in material_ids if int(item) > 0})
     if not unique:
         return []
-    rows = db.scalars(
-        select(Material).where(Material.id.in_(unique), Material.course_id == course_id)
-    ).all()
+    rows = db.scalars(select(Material).where(Material.id.in_(unique), Material.course_id == course_id)).all()
     by_id = {row.id: row for row in rows}
     result: list[dict] = []
     for material_id in unique:
         material = by_id.get(material_id)
+        if material is not None:
+            try:
+                absolute_path(material.relative_path, course_id=course_id)
+            except (MaterialError, OSError):
+                material = None
         if material is None:
-            result.append(
-                {
-                    "materialId": material_id,
-                    "exists": False,
-                    "courseId": course_id,
-                    "fileName": "",
-                    "kind": "unknown",
-                    "mimeType": "",
-                    "caption": "",
-                    "url": "",
-                }
-            )
-            continue
-        result.append(
-            {
-                "materialId": material.id,
-                "exists": True,
-                "courseId": material.course_id,
-                "fileName": material.file_name,
-                "kind": material.kind,
-                "mimeType": material.mime_type,
-                "caption": material.caption,
-                "url": f"{settings.api_prefix}/materials/{material.id}/content",
-            }
-        )
+            result.append({
+                "materialId": material_id, "exists": False, "courseId": course_id,
+                "fileName": "", "kind": "unknown", "mimeType": "", "caption": "", "url": "",
+            })
+        else:
+            data = payload(material)
+            result.append({
+                "materialId": material.id, "exists": True,
+                **{key: data[key] for key in ("courseId", "fileName", "kind", "mimeType", "caption", "url")},
+            })
     return result

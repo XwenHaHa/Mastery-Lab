@@ -12,6 +12,7 @@ class TeachingAction(CamelModel):
     expected_revision: int = Field(ge=0)
     action: Literal["START", "CONTINUE", "ANSWER", "ASK", "EXPLAIN_AGAIN", "CHANGE_EXAMPLE", "GIVE_HINT", "DONT_UNDERSTAND", "TRY_MYSELF", "REGENERATE", "PAUSE", "RESUME", "NEXT", "RESTART"]
     content: str = Field(default="", max_length=8000)
+    activity_id: int | None = Field(default=None, gt=0)
 
     @field_validator("content")
     @classmethod
@@ -26,7 +27,7 @@ class TeachingTask(BaseModel):
     rubric: str = Field(min_length=3, max_length=3000)
     hint: str = Field(min_length=1, max_length=1000)
     summary: str = Field(default="", max_length=2000)
-    # P1.7-B：可选结构化活动；旧模型只返回五字段时继续走 legacy 适配。
+    # P1.7-B：为 v1 保留可选字段；v2 生成边界要求合法 activity。
     activity: dict[str, Any] | None = None
 
 

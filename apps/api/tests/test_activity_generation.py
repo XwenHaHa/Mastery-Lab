@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import pytest
+from app.core.response import ValidationError
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -109,7 +111,7 @@ def test_multiple_choice_is_persisted_and_scored_by_server(db, seeded):
     )
     view = _task(machine, session_id, task)
     assert view["currentActivity"]["activityType"] == "MULTIPLE_CHOICE"
-    assert view["currentActivity"]["definition"]["interaction"]["payload"]["correctOptionIds"] == ["A"]
+    assert "correctOptionIds" not in view["currentActivity"]["definition"]["interaction"]["payload"]
 
     db.expire_all()
     instance = db.scalars(
@@ -127,7 +129,7 @@ def test_multiple_choice_is_persisted_and_scored_by_server(db, seeded):
     assert view["currentStage"] == "PAIR"
 
 
-def test_invalid_structured_activity_degrades_with_reason(db, seeded):
+def test_invalid_structured_activity_is_rejected(db, seeded):
     machine = TeachingStateMachine(db)
     session_id = seeded["session"].id
     _walk_to_check(db, machine, session_id)
@@ -140,11 +142,9 @@ def test_invalid_structured_activity_degrades_with_reason(db, seeded):
             "evaluation": {"mode": "EXACT"},
         },
     )
-    view = _task(machine, session_id, task)
-    activity = view["currentActivity"]
-    assert activity["activityType"] == "SHORT_ANSWER"
-    assert activity["definition"]["meta"]["degraded"] is True
-    assert "结构化活动" in activity["definition"]["meta"]["fallbackReason"]
+    with pytest.raises(ValidationError):
+        _task(machine, session_id, task)
+    db.rollback()
 
 
 def test_cross_course_material_reference_is_removed(db, seeded):
@@ -504,7 +504,7 @@ def test_deleted_material_keeps_activity_but_marks_missing(client, db, seeded):
     assert current["materials"][0]["exists"] is True
     assert current["materials"][0]["url"].endswith(f"/materials/{material_id}/content")
 
-    assert client.delete(f"/api/v1/materials/{material_id}").status_code == 200
+    assert client.delete(f"/api/v1/courses/{seeded['course'].id}/materials/{material_id}").status_code == 200
     current = client.get(f"/api/v1/classroom/sessions/{session_id}/teaching").json()["data"]["currentActivity"]
     assert current["materials"][0]["exists"] is False
     # 历史活动定义不被删除。

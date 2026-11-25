@@ -1,12 +1,12 @@
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { systemApi } from '@/api'
 import { ApiError } from '@/api/client'
 import type { TeachingMeta, TeachingStageMeta } from '@/api/types'
 
-/** 后端不可用时的兜底：与 P1.4 六阶段保持一致，保证旧会话仍能显示。 */
-const FALLBACK_STAGES: TeachingStageMeta[] = [
+/** 按会话版本兜底，不能用新建会话的默认版本升级旧会话。 */
+const FALLBACK_V1: TeachingStageMeta[] = [
   { key: 'TEACH', label: '讲解', goal: '', order: 1, family: 'lesson', optional: false },
   { key: 'DEMO', label: '演示', goal: '', order: 2, family: 'lesson', optional: false },
   { key: 'CHECK', label: '理解检查', goal: '', order: 3, family: 'check', optional: false },
@@ -15,21 +15,23 @@ const FALLBACK_STAGES: TeachingStageMeta[] = [
   { key: 'NEXT', label: '本节总结', goal: '', order: 6, family: 'next', optional: false },
 ]
 
+const FALLBACK_V2: TeachingStageMeta[] = [
+  { key: 'UNDERSTAND', label: '认识问题', goal: '', order: 1, family: 'lesson', optional: false },
+  { key: 'TEACH', label: '讲解', goal: '', order: 2, family: 'lesson', optional: false },
+  { key: 'DEMONSTRATE', label: '示范演示', goal: '', order: 3, family: 'lesson', optional: false },
+  { key: 'INTERACT', label: '互动检查', goal: '', order: 4, family: 'check', optional: false },
+  { key: 'PRACTICE', label: '引导练习', goal: '', order: 5, family: 'practice', optional: false },
+  { key: 'VERIFY', label: '独立验证', goal: '', order: 6, family: 'verify', optional: false },
+  { key: 'CONSOLIDATE', label: '巩固总结', goal: '', order: 7, family: 'consolidate', optional: true },
+  { key: 'NEXT', label: '本节完成', goal: '', order: 8, family: 'next', optional: false },
+]
+
 /** 教学阶段与学科策略元数据：后端为准，前端只保留兜底。 */
 export const useTeachingMetaStore = defineStore('teachingMeta', () => {
   const meta = ref<TeachingMeta | null>(null)
   const loading = ref(false)
   const error = ref('')
   let requested = false
-
-  const labelMap = computed<Record<string, string>>(() => {
-    const result: Record<string, string> = {}
-    for (const stage of FALLBACK_STAGES) result[stage.key] = stage.label
-    for (const stages of Object.values(meta.value?.pipelines ?? {})) {
-      for (const stage of stages) result[stage.key] = stage.label
-    }
-    return result
-  })
 
   async function ensureLoaded(): Promise<void> {
     if (requested) return
@@ -45,13 +47,13 @@ export const useTeachingMetaStore = defineStore('teachingMeta', () => {
   }
 
   function stagesFor(version?: number): TeachingStageMeta[] {
-    const pipeline = meta.value?.pipelines?.[String(version ?? meta.value?.defaultPipelineVersion ?? 1)]
-    return pipeline?.length ? pipeline : FALLBACK_STAGES
+    const pipeline = meta.value?.pipelines?.[String(version ?? 1)]
+    return pipeline?.length ? pipeline : version === 2 ? FALLBACK_V2 : FALLBACK_V1
   }
 
-  function stageLabel(stage?: string | null): string {
+  function stageLabel(stage?: string | null, version?: number): string {
     if (!stage) return ''
-    return labelMap.value[stage] ?? stage
+    return stagesFor(version).find((item) => item.key === stage)?.label ?? stage
   }
 
   return { meta, loading, error, ensureLoaded, stagesFor, stageLabel }

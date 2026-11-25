@@ -1,4 +1,4 @@
-# Mastery Lab 架构（P0 至 P1.5 实际实现）
+# Mastery Lab 架构（P0 至 P1.7 实际实现）
 
 本文档描述**已经写进代码**的结构，不写理想化设计。未实现的部分统一在文末列出并说明原因。
 
@@ -331,3 +331,15 @@ SQLite: learning_activities / learning_breakpoints / mastery_history /
 - 删除课程级联清理活动、错题与断点；掌握历史保留到知识点维度。
 
 完整数据口径见 `docs/LEARNING_RECORDS.md`，接口见 `docs/P15_DELIVERY_REPORT.md`。
+
+## P1.7 闭环架构增量（2026-11-23）
+
+`prompt_assembler` 依据学科、阶段、已有任务、表现与课程素材描述构造请求；`teaching_protocol` 解析模型输出；`activity_protocol` 负责唯一协议、有限规范化、校验、公开投影和确定性评价；`activities` 负责归属绑定与活动落库；`teaching_state` 决定状态转换并提交事务。模型没有状态写权限。
+
+- v2 任务严格要求 activity；v1 五字段适配继续保留。活动保存失败、评分保存失败会使操作失败，不再吞异常后推进阶段。
+- 新进度默认 `MASTERY_LAB_TEACHING_PIPELINE_VERSION=2`。既有行 pipeline_version 不迁移。v2 CONTINUE 进入任务阶段后若首次生成失败，依据同次操作的 STAGE_CHANGED 事件恢复原阶段；保留失败审计和旧对话。
+- 确定性活动用服务端标准答案，不发额外评分模型请求；开放任务由模型按 rubric 返回 TeachingJudgment，再由状态机约束结论。
+- Vue `ActivityRenderer` 是输入适配层，统一发 ANSWER；支持矩阵、输入编码、公开结果与历史接口见 `P17_ACTIVITIES.md`。讲解阶段仍主要是 Markdown 消息。
+- 课程素材地址由后端生成且带 course_id，前端再校验格式和归属。模型只收到文件名/说明，并没有获取原始图像、音频或视频。
+- 删除采用暂存文件 + 数据库提交 + 清理；普通失败可回滚，但不能保证断电/杀进程时跨 SQLite 和文件系统原子性。素材最高 ID 保存于既有 app_settings，防止删后历史引用串到新文件。
+- 统一学习档案与掌握历史复用 P1.5/P1.6，未添加按学科分叉的状态机，也未添加 Runner/Monaco/终端。

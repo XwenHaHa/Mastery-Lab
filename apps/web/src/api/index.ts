@@ -164,8 +164,8 @@ export const materialApi = {
     form.append('caption', caption)
     return request<MaterialAsset>(`/courses/${courseId}/materials`, { method: 'POST', body: form })
   },
-  get: (materialId: number) => request<MaterialAsset>(`/materials/${materialId}`),
-  remove: (materialId: number) => request<null>(`/materials/${materialId}`, { method: 'DELETE' }),
+  get: (courseId: number, materialId: number) => request<MaterialAsset>(`/courses/${courseId}/materials/${materialId}`),
+  remove: (courseId: number, materialId: number) => request<null>(`/courses/${courseId}/materials/${materialId}`, { method: 'DELETE' }),
 }
 
 export interface UploadProgress {

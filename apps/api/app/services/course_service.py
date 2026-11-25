@@ -44,7 +44,7 @@ from ..schemas.course import (
     StatusCounts,
 )
 from . import learning, mastery, material_library
-from .materials import SavedMaterial, delete_material_files
+from .materials import SavedMaterial
 from .md_parser import ParsedMaterial, _summarize
 
 logger = logging.getLogger(__name__)
@@ -334,11 +334,15 @@ def delete_course(session: Session, course_id: int) -> None:
     """删除课程：章节、知识点、学习状态随 ORM 级联一起删除，再清理教材文件。"""
     course = get_course(session, course_id)
     source_file = course.source_file
-    # P1.6-G：素材文件不在 ORM 级联范围内，先按课程清理。
-    material_library.delete_course_assets(session, course_id)
-    session.delete(course)
-    session.commit()
-    delete_material_files(source_file)
+    # One commit for the course and its assets; failed DB/file work is restored.
+    from ..core.response import AppError
+    from .materials import MaterialError
+
+    try:
+        with material_library.delete_course_assets(session, course_id, source_file=source_file):
+            session.delete(course)
+    except MaterialError as exc:
+        raise AppError(exc.message, code=exc.code, status_code=exc.status_code) from exc
     logger.info("课程已删除：course=%s file=%s", course_id, source_file)
 
 

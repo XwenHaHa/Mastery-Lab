@@ -1,4 +1,4 @@
-# Mastery Lab 数据库（P0 至 P1.3 实际结构）
+# Mastery Lab 数据库（P0 至 P1.7 实际结构）
 
 - 引擎：SQLite 3（Python 内置 `sqlite3` 驱动）
 - 文件：`data/mastery_lab.db`（可用 `MASTERY_LAB_DATABASE_URL` 覆盖）
@@ -8,8 +8,8 @@
 
 ## 1. 表结构
 
-当前共七张表：`model_configs`、`app_settings`、`courses`、`chapters`、`knowledge_points`，以及 P1.3 的 `learning_sessions`、`chat_messages`。
-字段以 `apps/api/app/db/models.py` 为准。P1.5 完成后 schema 版本为 **6**；P1.4 为 5，P1.3 为 4。升级只做加表/加列，不删除用户课程、对话与学习记录。升级前建议备份 `data/mastery_lab.db`。
+当前 ORM 共 19 张表。第 1 节先介绍 P0–P1.3 的七张基础表：`model_configs`、`app_settings`、`courses`、`chapters`、`knowledge_points`、`learning_sessions`、`chat_messages`；后续章节描述教学状态、活动、学习档案和素材表。
+字段以 `apps/api/app/db/models.py` 为准。当前 schema 版本为 **9**；P1.7 不增加表列。P1.5 为 6，P1.4 为 5，P1.3 为 4。升级只做加表/加列，不删除用户课程、对话与学习记录。升级前建议备份 `data/mastery_lab.db`。
 
 ### 1.1 `model_configs` — 模型接入配置
 
@@ -55,7 +55,7 @@ CREATE UNIQUE INDEX ix_model_configs_name ON model_configs (name);
 
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
-| `key` | VARCHAR(64) | PK | 目前只写入 `schema_version` |
+| `key` | VARCHAR(64) | PK | `schema_version`、`material_id_high_water` 等服务端设置 |
 | `value` | TEXT | NOT NULL | 当前为 `1` |
 | `updated_at` | DATETIME | NOT NULL | UTC |
 
@@ -357,3 +357,15 @@ P1.6 只做增量：新增列全部带默认值，新表由 `create_all()` 创�
   旧表行数与内容不变（courses 4 / chapters 10 / knowledge_points 19 / learning_sessions 5 /
   teaching_progress 3 / mastery_history 6 / mistake_records 2），原库 sha256 不变；
 - 素材上传、读取、列表、删除在副本上均返回 201/200，内容类型为 `image/png`。
+
+## 10. P1.7 数据兼容（schema 仍为 9）
+
+本次没有新建表/列，也不修改既有会话的 pipeline_version。应用默认只影响新教学进度（v2），SQLite 列默认仍保留 1 供旧迁移兼容。活动协议 schemaVersion 仍为 1，不要与数据库版本混淆。
+
+- 新增既有 `app_settings` 键 `material_id_high_water`。首次分配/删除素材时，合并现存素材与历史 definition_json 中的素材引用最大值；删除课程前也保留最大 ID，后续分配不复用旧素材 ID。初始化失败会中止操作，而不是冒险复用。
+- `definition_json` 继续保留标准答案/内部 rubric；API 使用公开投影剔除这些字段。旧定义展示不强制通过新增的生成校验；素材丢失时保留活动并返回缺失提示。评分时已有定义无法安全解析则拒绝，不以模型自由评价绕过 NONE/MANUAL 或标准答案。
+- `result_json` 增加 evaluatedBy/verdict 等内容，确定性评价含 score；不新增数据库列。`student_input/ai_feedback/attempt_no` 在评价事务中保存。
+- 活动和教学状态同事务提交；存储失败不会单独推进阶段。每次重答覆盖该实例的最后结果，完整操作/消息历史继续由原有表保留。
+- 删除单个素材不级联删除活动；删除整个课程仍维持原有课程级联语义。文件暂存回滚只覆盖正常异常，不保证进程崩溃跨资源原子性。
+
+升级前仍应备份数据库及对应 materials 目录。没有为了 P1.7 重写日常用户库；隔离验收库与原始凭据不应提交仓库。

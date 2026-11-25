@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from app.schemas.teaching import TeachingAction, TeachingJudgment, TeachingTask
-from app.services import teaching_pipeline, teaching_stages
+from app.services import teaching_pipeline, teaching_stages, activity_protocol
 from app.services.teaching_state import TeachingStateMachine
 
 
@@ -34,6 +34,11 @@ def _task(machine, session_id, action="START"):
         hint="回看刚才的示例",
         summary="",
     )
+    if machine.ensure(session_id).pipeline_version >= 2:
+        task.activity = activity_protocol.definition_from_task(
+            instruction=task.instruction, question=task.question, rubric=task.rubric,
+            hint=task.hint, summary="", stage=operation.stage, knowledge_point_id=1,
+        ).model_dump(by_alias=True)
     return machine.finish(operation.id, f"{task.instruction}\n\n{task.question}", task), task
 
 

@@ -25,7 +25,7 @@ def test_upload_list_read_delete_material(client, seeded):
     assert data["kind"] == "image"
     assert data["mimeType"] == "image/png"
     assert data["caption"] == "红点"
-    assert data["url"].endswith(f"/materials/{data['id']}/content")
+    assert data["url"] == f"/api/v1/courses/{course_id}/materials/{data['id']}/content"
 
     listed = client.get(f"/api/v1/courses/{course_id}/materials")
     assert listed.status_code == 200
@@ -37,10 +37,10 @@ def test_upload_list_read_delete_material(client, seeded):
     assert content.headers["x-content-type-options"] == "nosniff"
     assert content.content.startswith(b"\x89PNG")
 
-    deleted = client.delete(f"/api/v1/materials/{data['id']}")
+    deleted = client.delete(f"/api/v1/courses/{course_id}/materials/{data['id']}")
     assert deleted.status_code == 200
     assert client.get(data["url"]).status_code == 404
-    assert client.get(f"/api/v1/materials/{data['id']}").status_code == 404
+    assert client.get(f"/api/v1/courses/{course_id}/materials/{data['id']}").status_code == 404
 
 
 def test_material_rejects_unsupported_and_fake_files(client, seeded):
@@ -65,5 +65,5 @@ def test_deleting_course_removes_material_files(client, seeded):
 
     deleted = client.delete(f"/api/v1/courses/{course_id}")
     assert deleted.status_code == 200
-    assert client.get(f"/api/v1/materials/{data['id']}").status_code == 404
+    assert client.get(f"/api/v1/courses/{course_id}/materials/{data['id']}").status_code == 404
     assert client.get(data["url"]).status_code == 404

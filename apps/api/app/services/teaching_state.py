@@ -141,7 +141,9 @@ class TeachingStateMachine:
             "goal": teaching_stages.goal_for(progress.current_stage, version),
             "nextStep": next_step, "allowedActions": self.allowed(progress), "completedStages": json.loads(progress.completed_stages),
             "currentQuestion": progress.current_question or None, "pairStep": progress.pair_step,
-            "currentActivity": activities.current_activity_payload(self.db, progress),            "pairTotalSteps": 2 if version == teaching_stages.PIPELINE_V1 else pipeline.pair_steps(progress.current_stage),
+            "currentActivity": activities.current_activity_payload(self.db, progress),
+            "lastActivity": activities.last_activity_payload(self.db, progress),
+            "pairTotalSteps": 2 if version == teaching_stages.PIPELINE_V1 else pipeline.pair_steps(progress.current_stage),
             "checkAttempts": check_attempts, "pairAttempts": pair_attempts, "verifyAttempts": verify_attempts,
             "stageCounters": stage_counters,
             "hintCount": progress.hint_count, "verifyHintCount": progress.verify_hint_count, "backtrackCount": progress.backtrack_count,
@@ -161,7 +163,7 @@ class TeachingStateMachine:
 
     @staticmethod
     def fingerprint(payload):
-        return hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+        return hashlib.sha256(payload.model_dump_json(exclude_none=True).encode()).hexdigest()
 
     def claim(self, progress, revision):
         result = self.db.execute(update(TeachingProgress).where(TeachingProgress.session_id == progress.session_id,
@@ -218,6 +220,13 @@ class TeachingStateMachine:
             raise ValidationError("请先填写回答或问题")
         if payload.action in ("PAUSE", "RESUME", "NEXT", "RESTART"):
             raise ValidationError("该操作需要使用教学控制接口")
+        if payload.action == "ANSWER":
+            current = activities.current_activity_payload(self.db, progress)
+            if payload.activity_id is not None and (not current or current["id"] != payload.activity_id):
+                raise ConflictError("活动已变更或不属于当前会话，请刷新后作答")
+            definition = activities.current_definition(self.db, progress)
+            if definition and (not definition.applicable or definition.type == "PRACTICAL_TASK" or definition.evaluation.mode in ("NONE", "MANUAL") or definition.interaction.input_kind == "AUDIO_RESPONSE"):
+                raise ValidationError("当前活动需要尚未支持的录音、附件或人工评阅，请重新生成支持的活动")
         self.claim(progress, payload.expected_revision)
         operation = TeachingOperation(session_id=session_id, request_id=str(payload.request_id), request_hash=self.fingerprint(payload),
             action=payload.action, stage=progress.current_stage, kind="lesson", revision=progress.revision, previous_status=progress.stage_status)
@@ -501,13 +510,33 @@ class TeachingStateMachine:
             progress.stage_status = "WAITING_USER" if progress.current_question else "BLOCKED"
             if operation.kind == "explanation":
                 progress.stage_status = operation.previous_status
+            if progress.pipeline_version >= 2 and not progress.paused and operation.action in ("CONTINUE", "TRY_MYSELF"):
+                transition = self.db.scalar(select(TeachingEvent).where(
+                    TeachingEvent.operation_id == operation.id,
+                    TeachingEvent.event_type == "STAGE_CHANGED",
+                ).order_by(TeachingEvent.id))
+                if transition is not None:
+                    progress.current_stage = transition.from_stage
+                    progress.stage_status = "COMPLETED"
+                    self.event(progress, "GENERATION_ROLLED_BACK", "生成失败，返回原已完成阶段；已有对话保留。", operation, from_stage=operation.stage)
+            # Failed structured regeneration exposes no usable task/hint. Keep the
+            # old question's independence qualification; successful regeneration
+            # still consumes the existing hint penalty.
+            if operation.action == "REGENERATE" and operation.kind == "task":
+                progress.hint_count = max(0, progress.hint_count - 1)
+                if operation.stage == "VERIFY":
+                    progress.verify_hint_count = max(0, progress.verify_hint_count - 1)
             progress.error_message = error[:500]
             progress.last_activity_at = now()
             self.event(progress, "ACTION_INTERRUPTED" if interrupted else "ACTION_FAILED", error, operation)
             try:
-                self._sync_side_records(progress)
-            except Exception:  # noqa: BLE001 - 断点写入失败不能覆盖原始错误
-                self.db.rollback()
+                # Flush terminal status before a savepoint: side-record failure must
+                # not roll back the failed operation/message and leave it active.
+                with self.db.begin_nested():
+                    self._sync_side_records(progress)
+                    self.db.flush()
+            except Exception:  # noqa: BLE001 - 仅回滚辅助记录，不撤销核心失败状态
+                pass
         self.db.commit()
 
     def control(self, session_id, payload):

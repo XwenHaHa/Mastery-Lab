@@ -3,8 +3,10 @@ import { computed, reactive, ref, watch } from 'vue'
 
 import type { ActivityContentBlock, ActivityMaterialRef, CurrentActivity } from '@/api/types'
 import { renderMarkdown } from '@/utils/markdown'
+import { materialReference, safeMaterialUrl } from '@/utils/materials'
 
 const props = defineProps<{
+  courseId: number
   activity: CurrentActivity
   modelValue: string
   disabled?: boolean
@@ -35,9 +37,9 @@ const TYPE_LABELS: Record<string, string> = {
 
 const definition = computed(() => props.activity.definition)
 const activityType = computed(
-  () => props.activity.activityType || definition.value?.type || 'SHORT_ANSWER',
+  () => props.activity.activityType || definition.value?.type || 'UNKNOWN',
 )
-const inputKind = computed(() => definition.value?.interaction?.inputKind ?? 'SHORT_TEXT')
+const inputKind = computed(() => definition.value?.interaction?.inputKind ?? 'UNKNOWN')
 const payload = computed<Record<string, unknown>>(
   () => (definition.value?.interaction?.payload ?? {}) as Record<string, unknown>,
 )
@@ -105,8 +107,11 @@ function blockToMarkdown(block: ActivityContentBlock): string {
         ...rows.map((row) => `| ${row.join(' | ')} |`),
       ].join('\n')
     }
-    case 'diagram':
-      return `> 图表（${asString(block.format)}）：${asString(block.caption)}`
+    case 'diagram': {
+      const id = block.format === 'image' ? materialReference(asString(block.payload)) : null
+      if (id) return `![课程图表](material://${id})\n\n${asString(block.caption)}`
+      return `> 图表（${asString(block.format)}）：${asString(block.caption)}。原始 SVG / Mermaid 安全渲染暂不支持，请使用课程图片素材。`
+    }
     default:
       return ''
   }
@@ -119,7 +124,13 @@ const textContent = computed(() =>
     .filter(Boolean)
     .join('\n\n'),
 )
-const renderedContent = computed(() => renderMarkdown(textContent.value))
+const renderedContent = computed(() => renderMarkdown(textContent.value, {
+  allowLinks: false,
+  resolveImage: (reference) => {
+    const id = materialReference(reference)
+    return id && !materialMissing(id, 'image') ? materialUrl(id) : null
+  },
+}))
 
 interface MediaBlock {
   kind: 'image' | 'audio' | 'video'
@@ -150,19 +161,29 @@ const materialMap = computed<Record<number, ActivityMaterialRef>>(() => {
 
 function materialUrl(materialId: number): string {
   const known = materialMap.value[materialId]
-  return known?.exists && known.url ? known.url : `/api/v1/materials/${materialId}/content`
+  return known?.exists && known.courseId === props.courseId && known.mimeType !== 'image/svg+xml'
+    ? safeMaterialUrl(known.url, props.courseId, materialId) : ''
 }
 
-function materialMissing(materialId: number): boolean {
+function materialMissing(materialId: number, kind?: string): boolean {
   if (brokenMaterials.value.has(materialId)) return true
   const known = materialMap.value[materialId]
-  return known ? known.exists === false : false
+  return !materialUrl(materialId) || Boolean(kind && known?.kind !== kind)
 }
 
 function markBroken(materialId: number): void {
   const next = new Set(brokenMaterials.value)
   next.add(materialId)
   brokenMaterials.value = next
+}
+
+// v-html images cannot use Vue's per-element @error; capture load failures instead.
+function onContentMediaError(event: Event): void {
+  const target = event.target
+  if (!(target instanceof HTMLImageElement)) return
+  const source = target.getAttribute('src')
+  const material = Object.values(materialMap.value).find((item) => materialUrl(item.materialId) === source)
+  if (material) markBroken(material.materialId)
 }
 
 /* ---------------- 交互数据 ---------------- */
@@ -198,7 +219,7 @@ interface BlankItem {
 
 const blankItems = computed<BlankItem[]>(() => {
   const raw = arrayOf(payload.value.blanks)
-  if (!raw.length) return [{ id: 'blank-1', label: '你的答案' }]
+  if (!raw.length) return []
   return raw.map((item, index) => {
     const record = recordOf(item)
     return {
@@ -264,7 +285,6 @@ function resetHotspots(): void {
 interface StepItem {
   id: string
   title: string
-  body: string
 }
 
 const stepItems = computed<StepItem[]>(() =>
@@ -273,15 +293,7 @@ const stepItems = computed<StepItem[]>(() =>
     return {
       id: asString(record.id, String(index + 1)),
       title: asString(record.title, asString(record.label, `第 ${index + 1} 步`)),
-      body: asString(record.body, ''),
     }
-  }),
-)
-
-const checklistItems = computed(() =>
-  arrayOf(payload.value.checklist).map((item, index) => {
-    const record = recordOf(item)
-    return asString(record.label, asString(item, `检查项 ${index + 1}`))
   }),
 )
 
@@ -308,7 +320,27 @@ const audioUnsupported = computed(
   () => activityType.value === 'AUDIO_EXERCISE' && inputKind.value === 'AUDIO_RESPONSE',
 )
 
-const unsupported = computed(() => audioUnsupported.value)
+const completed = computed(() => ['COMPLETED', 'SKIPPED', 'WAITING_EVALUATION'].includes(props.activity.status))
+const locked = computed(() => Boolean(props.disabled) || completed.value)
+const supportedInputs: Record<string, string[]> = {
+  TEXT_EXPLANATION: ['NONE'], IMAGE_ANALYSIS: ['SHORT_TEXT'],
+  FORMULA_DERIVATION: ['STEPS'], DIAGRAM_WALKTHROUGH: ['HOTSPOT_ORDER', 'NONE'],
+  CODE_DEMO: ['NONE', 'PREDICT_OUTPUT'], MULTIPLE_CHOICE: ['CHOICE'], FILL_IN_BLANK: ['BLANKS'],
+  SHORT_ANSWER: ['SHORT_TEXT'], STEP_ORDERING: ['ORDER'], CALCULATION: ['CALCULATION'],
+  CONVERSATION: ['DIALOGUE'], PRACTICAL_TASK: [], AUDIO_EXERCISE: ['CHOICE', 'DICTATION'],
+  VIDEO_ANALYSIS: ['TIMESTAMP_ANSWER', 'SHORT_TEXT'],
+}
+const unsupportedReason = computed(() => {
+  if (unknownActivity.value) return '暂不支持此活动类型。已保留内容与进度，请老师换一个活动。'
+  if (activityType.value === 'TEXT_EXPLANATION' && !confirmOnly.value) return '文字讲解仅供阅读，不支持评分提交，请老师换一个可评价的活动。'
+  if (evaluationMode.value === 'NONE' && !confirmOnly.value) return '当前活动仅供阅读，不支持评分提交，请老师换一个可评价的活动。'
+  if (evaluationMode.value === 'MANUAL') return '暂不支持人工评价工作流，请老师换一个可评价的活动。'
+  if (audioUnsupported.value) return '暂不支持浏览器录音与语音转写，不能用文字冒充语音作答。'
+  if (activityType.value === 'PRACTICAL_TASK') return '暂不支持实操交付物文件上传及实际操作验证，不能用文字描述冒充完成。'
+  if (!supportedInputs[activityType.value]?.includes(inputKind.value)) return '暂不支持此交互方式，请老师换一个活动。'
+  return ''
+})
+const unsupported = computed(() => Boolean(unsupportedReason.value))
 
 const choiceAnswer = computed(() =>
   selected.value.map((id) => `[${id}]`).join('、'),
@@ -330,7 +362,7 @@ const videoAnswer = computed(() => {
 
 const answerText = computed(() => {
   if (unsupported.value) return ''
-  if (confirmOnly.value) return '已阅读当前内容'
+  if (confirmOnly.value) return ''
   if (activityType.value === 'MULTIPLE_CHOICE') return choiceAnswer.value
   if (activityType.value === 'FILL_IN_BLANK') {
     return blankItems.value
@@ -339,15 +371,14 @@ const answerText = computed(() => {
       .join('；')
   }
   if (activityType.value === 'CALCULATION') {
-    const unit = asString(payload.value.unit)
-    return calcValue.value.trim() ? `结果：${calcValue.value.trim()}${unit}` : ''
+    return calcValue.value.trim() ? `答案：${calcValue.value.trim()}` : ''
   }
   if (activityType.value === 'STEP_ORDERING') return orderAnswer.value
   if (activityType.value === 'DIAGRAM_WALKTHROUGH') {
     return inputKind.value === 'HOTSPOT_ORDER' ? hotspotAnswer.value : ''
   }
   if (activityType.value === 'FORMULA_DERIVATION') {
-    return inputKind.value === 'STEPS' && stepItems.value.length ? stepAnswer.value : shortText.value
+    return stepAnswer.value
   }
   if (activityType.value === 'CODE_DEMO' && inputKind.value === 'PREDICT_OUTPUT') {
     return prediction.value
@@ -357,16 +388,35 @@ const answerText = computed(() => {
     if (inputKind.value === 'DICTATION') return dictation.value
     return ''
   }
-  if (activityType.value === 'VIDEO_ANALYSIS') return videoAnswer.value
+  if (activityType.value === 'VIDEO_ANALYSIS') return inputKind.value === 'SHORT_TEXT' ? shortText.value : videoAnswer.value
   return shortText.value
 })
 
-const canSubmit = computed(() => answerText.value.trim().length > 0 && !props.disabled && !unsupported.value)
+const validationMessage = computed(() => {
+  if (answerText.value.length > 8000) return '回答最多 8000 字，请缩短后提交。'
+  if (activityType.value === 'FILL_IN_BLANK') {
+    if (!blankItems.value.length || blankItems.value.some((item) => !blankValues[item.id]?.trim())) return '请填写所有空格。'
+    // The existing evaluator uses these delimiters. Reject ambiguous input rather than silently losing data.
+    if (Object.values(blankValues).some((value) => /[；;\n|]/.test(value))) return '每空请填写单个答案，不要包含分号、换行或竖线。'
+  }
+  if (activityType.value === 'FORMULA_DERIVATION' && stepValues.value.some((value) => !value.trim())) return '请完成每一步推导。'
+  if (activityType.value === 'CALCULATION' && (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(calcValue.value.trim()) || !Number.isFinite(Number(calcValue.value)))) return '请输入数值结果，不要输入表达式（如 2+3）。'
+  if (activityType.value === 'VIDEO_ANALYSIS' && inputKind.value === 'TIMESTAMP_ANSWER') {
+    if (!/^\d+(?::[0-5]\d){0,2}(?:\.\d+)?$/.test(videoTimestamp.value.trim()) || !videoText.value.trim()) return '请填写有效时间点（秒或 mm:ss）和分析。'
+  }
+  return ''
+})
+const canSubmit = computed(() => answerText.value.trim().length > 0 && !locked.value && !unsupported.value && !validationMessage.value)
 
 const calcUnit = computed(() => asString(payload.value.unit))
 const resultFeedback = computed(() => {
   const result = props.activity.result as Record<string, unknown> | null
   return asString(result?.feedback, props.activity.aiFeedback)
+})
+
+const resultOrigin = computed(() => {
+  const source = props.activity.result?.evaluatedBy
+  return source === 'server' ? '服务端确定性评价' : source === 'model' ? '模型反馈' : ''
 })
 
 /* ---------------- 恢复 ---------------- */
@@ -400,6 +450,9 @@ function parseOrderedIds(text: string, items: OrderedItem[]): string[] {
 
 function restore(value: string): void {
   restoring.value = true
+  resetOrder()
+  resetHotspots()
+  stepValues.value = stepItems.value.length ? stepItems.value.map(() => '') : ['']
   const text = value ?? ''
   shortText.value = text
   selected.value = []
@@ -414,14 +467,14 @@ function restore(value: string): void {
     selected.value = parseChoiceIds(text, options.value)
   } else if (text && activityType.value === 'FILL_IN_BLANK') {
     for (const blank of blankItems.value) {
-      const match = text.match(new RegExp(`${blank.label}[：:]\\s*([^；;\\n|]+)`))
+      const match = text.match(new RegExp(`${blank.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[：:]\\s*([^；;\\n|]+)`))
       if (match) blankValues[blank.id] = match[1].trim()
     }
     if (!Object.keys(blankValues).length && blankItems.value.length === 1) {
       blankValues[blankItems.value[0].id] = text
     }
   } else if (text && activityType.value === 'CALCULATION') {
-    calcValue.value = text.replace(/^结果[：:]\s*/, '').replace(calcUnit.value, '').trim()
+    calcValue.value = text.replace(/^(?:答案|结果)[：:]\s*/, '').replace(new RegExp(`${calcUnit.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), '').trim()
   } else if (text && activityType.value === 'CODE_DEMO' && inputKind.value === 'PREDICT_OUTPUT') {
     prediction.value = text
   } else if (text && activityType.value === 'STEP_ORDERING') {
@@ -432,15 +485,15 @@ function restore(value: string): void {
     const parsed = parseOrderedIds(text, hotspotItems.value)
     const rest = hotspotItems.value.map((item) => item.id).filter((id) => !parsed.includes(id))
     hotspotIds.value = [...parsed, ...rest]
-  } else if (text && activityType.value === 'FORMULA_DERIVATION' && stepItems.value.length) {
+  } else if (text && activityType.value === 'FORMULA_DERIVATION') {
     const lines = text.split('\n').map((line) => line.replace(/^\s*\d+[.)、]\s*/, '').trim())
-    stepValues.value = stepItems.value.map((_item, index) => lines[index] ?? '')
+    stepValues.value = stepItems.value.length ? stepItems.value.map((_item, index) => lines[index] ?? '') : lines
   } else if (text && activityType.value === 'AUDIO_EXERCISE' && inputKind.value === 'CHOICE') {
     selected.value = parseChoiceIds(text, options.value)
   } else if (text && activityType.value === 'AUDIO_EXERCISE' && inputKind.value === 'DICTATION') {
     dictation.value = text
-  } else if (text && activityType.value === 'VIDEO_ANALYSIS') {
-    const time = text.match(/时间点[：:]\s*([^；;\\n]*)/)
+  } else if (text && activityType.value === 'VIDEO_ANALYSIS' && inputKind.value === 'TIMESTAMP_ANSWER') {
+    const time = text.match(/时间点[：:]\s*([^；;\n]*)/)
     const analysis = text.match(/分析[：:]\s*([\s\S]*)/)
     videoTimestamp.value = time ? time[1].trim() : ''
     videoText.value = analysis ? analysis[1].trim() : text
@@ -449,28 +502,17 @@ function restore(value: string): void {
 }
 
 watch(
-  () => props.modelValue,
-  (value) => {
-    if (!restoring.value && value !== answerText.value) restore(value)
-  },
-  { immediate: true },
-)
-
-watch(answerText, (value) => {
-  if (!restoring.value) emit('update:modelValue', value)
-})
-
-watch(
-  () => props.activity.id,
+  () => [props.activity.id, props.modelValue, props.activity.studentInput] as const,
   () => {
-    resetOrder()
-    resetHotspots()
-    stepValues.value = stepItems.value.map(() => '')
-    brokenMaterials.value = new Set()
-    restore(props.modelValue)
+    const value = props.modelValue || ((completed.value || props.disabled) ? props.activity.studentInput : '') || ''
+    if (value !== answerText.value || !value) restore(value)
   },
   { immediate: true },
 )
+watch(answerText, (value) => {
+  if (!restoring.value && !locked.value) emit('update:modelValue', value)
+}, { flush: 'sync' })
+watch(() => props.activity.id, () => { brokenMaterials.value = new Set() })
 
 function submit(): void {
   if (!canSubmit.value) return
@@ -479,7 +521,7 @@ function submit(): void {
 }
 
 function regenerate(): void {
-  emit('regenerate')
+  if (!locked.value) emit('regenerate')
 }
 </script>
 
@@ -494,11 +536,11 @@ function regenerate(): void {
     <p v-if="definition?.title" class="activity-title">{{ definition.title }}</p>
     <p v-if="definition?.objective" class="activity-objective">{{ definition.objective }}</p>
 
-    <div v-if="renderedContent" class="activity-content" v-html="renderedContent" />
+    <div v-if="renderedContent" class="activity-content" @error.capture="onContentMediaError" v-html="renderedContent" />
 
     <div v-if="imageBlocks.length" class="activity-images">
       <figure v-for="(block, index) in imageBlocks" :key="`image-${index}`" class="activity-image">
-        <div v-if="materialMissing(block.materialId)" class="media-missing">素材已删除或不属于当前课程</div>
+        <div v-if="materialMissing(block.materialId, block.kind)" class="media-missing">素材已删除或不属于当前课程</div>
         <img
           v-else
           :src="materialUrl(block.materialId)"
@@ -512,7 +554,7 @@ function regenerate(): void {
 
     <div v-if="audioBlocks.length" class="activity-media">
       <template v-for="(block, index) in audioBlocks" :key="`audio-${index}`">
-        <div v-if="materialMissing(block.materialId)" class="media-missing">音频素材已删除或不属于当前课程</div>
+        <div v-if="materialMissing(block.materialId, block.kind)" class="media-missing">音频素材已删除或不属于当前课程</div>
         <audio v-else controls :src="materialUrl(block.materialId)" @error="markBroken(block.materialId)" />
         <p v-if="block.caption" class="media-caption">{{ block.caption }}</p>
       </template>
@@ -520,51 +562,53 @@ function regenerate(): void {
 
     <div v-if="videoBlocks.length" class="activity-media">
       <template v-for="(block, index) in videoBlocks" :key="`video-${index}`">
-        <div v-if="materialMissing(block.materialId)" class="media-missing">视频素材已删除或不属于当前课程</div>
+        <div v-if="materialMissing(block.materialId, block.kind)" class="media-missing">视频素材已删除或不属于当前课程</div>
         <video v-else controls :src="materialUrl(block.materialId)" @error="markBroken(block.materialId)" />
         <p v-if="block.caption" class="media-caption">{{ block.caption }}</p>
       </template>
     </div>
 
+    <p v-if="mediaBlocks.length || activity.materials?.length" class="activity-note">当前模型仅接收文本描述或转写；上传素材不代表 AI 已观看图片、视频或听取音频。</p>
     <p class="activity-prompt">{{ prompt }}</p>
 
-    <div v-if="resultFeedback" class="activity-result">{{ resultFeedback }}</div>
-
-    <div v-if="unknownActivity" class="activity-unsupported">
-      <p>未知活动类型「{{ activityType }}」，已安全降级为文字回答；不会丢弃当前教学进度。</p>
+    <div v-if="resultFeedback || activity.result" class="activity-result" role="status">
+      <strong v-if="activity.result?.verdict">本次结果：{{ activity.result.verdict }}</strong>
+      <p v-if="resultOrigin">评价来源：{{ resultOrigin }}</p>
+      <p>{{ resultFeedback }}</p>
     </div>
 
-    <div v-if="audioUnsupported" class="activity-unsupported">
-      <p>当前浏览器录音与语音转写尚未接入，不能假装完成语音作答。</p>
-      <el-button size="small" @click="regenerate">请老师换一个活动</el-button>
+    <div v-if="unsupported" class="activity-unsupported" role="status">
+      <p>{{ unsupportedReason }}</p>
+      <el-button size="small" :disabled="locked" @click="regenerate">请老师换一个活动</el-button>
     </div>
 
     <div v-else-if="confirmOnly" class="activity-confirm">
-      <p>本活动为讲解/演示，无需书面作答。阅读完成后继续。</p>
+      <p>旧版讲解/演示仅供阅读，不计分，也不会通过提交推进教学。</p>
+      <el-button size="small" :disabled="locked" @click="regenerate">请老师换一个活动</el-button>
     </div>
 
     <div v-else-if="activityType === 'MULTIPLE_CHOICE' || (activityType === 'AUDIO_EXERCISE' && inputKind === 'CHOICE')" class="choice-list">
-      <el-radio-group v-if="!multiple" v-model="singleSelected" :disabled="disabled">
+      <el-radio-group v-if="!multiple" v-model="singleSelected" :disabled="locked">
         <el-radio v-for="option in options" :key="option.id" :value="option.id">{{ option.label }}</el-radio>
       </el-radio-group>
-      <el-checkbox-group v-else v-model="selected" :disabled="disabled">
+      <el-checkbox-group v-else v-model="selected" :disabled="locked">
         <el-checkbox v-for="option in options" :key="option.id" :value="option.id">{{ option.label }}</el-checkbox>
       </el-checkbox-group>
       <div v-if="!options.length" class="activity-unsupported">
         <p>当前活动缺少选项，不能伪装成文字题。</p>
-        <el-button size="small" @click="regenerate">请老师重新生成</el-button>
+        <el-button size="small" :disabled="locked" @click="regenerate">请老师重新生成</el-button>
       </div>
     </div>
 
     <div v-else-if="activityType === 'FILL_IN_BLANK'" class="blank-list">
       <label v-for="blank in blankItems" :key="blank.id" class="blank-row">
         <span class="blank-label">{{ blank.label }}</span>
-        <el-input v-model="blankValues[blank.id]" :disabled="disabled" placeholder="填写答案" />
+        <el-input v-model="blankValues[blank.id]" :disabled="locked" placeholder="填写答案" />
       </label>
     </div>
 
     <div v-else-if="activityType === 'CALCULATION'" class="calc-row">
-      <el-input v-model="calcValue" :disabled="disabled" placeholder="填写计算结果或表达式" />
+      <el-input v-model="calcValue" :disabled="locked" placeholder="填写数值结果（不是表达式）" />
       <span v-if="calcUnit" class="calc-unit">{{ calcUnit }}</span>
     </div>
 
@@ -572,12 +616,12 @@ function regenerate(): void {
       <div v-for="(id, index) in orderIds" :key="id" class="order-row">
         <span class="order-index">{{ index + 1 }}</span>
         <span class="order-label">{{ itemLabel(payloadItems, id) }}</span>
-        <el-button link :disabled="disabled || index === 0" @click="moveOrder(index, -1)">上移</el-button>
-        <el-button link :disabled="disabled || index === orderIds.length - 1" @click="moveOrder(index, 1)">下移</el-button>
+        <el-button link :disabled="locked || index === 0" @click="moveOrder(index, -1)">上移</el-button>
+        <el-button link :disabled="locked || index === orderIds.length - 1" @click="moveOrder(index, 1)">下移</el-button>
       </div>
       <div v-if="!payloadItems.length" class="activity-unsupported">
         <p>当前活动缺少排序项，不能伪装成文字题。</p>
-        <el-button size="small" @click="regenerate">请老师重新生成</el-button>
+        <el-button size="small" :disabled="locked" @click="regenerate">请老师重新生成</el-button>
       </div>
     </div>
 
@@ -586,52 +630,40 @@ function regenerate(): void {
       <div v-for="(id, index) in hotspotIds" :key="id" class="order-row">
         <span class="order-index">{{ index + 1 }}</span>
         <span class="order-label">{{ itemLabel(hotspotItems, id) }}</span>
-        <el-button link :disabled="disabled || index === 0" @click="moveHotspot(index, -1)">上移</el-button>
-        <el-button link :disabled="disabled || index === hotspotIds.length - 1" @click="moveHotspot(index, 1)">下移</el-button>
+        <el-button link :disabled="locked || index === 0" @click="moveHotspot(index, -1)">上移</el-button>
+        <el-button link :disabled="locked || index === hotspotIds.length - 1" @click="moveHotspot(index, 1)">下移</el-button>
       </div>
       <div v-if="!hotspotItems.length" class="activity-unsupported">
         <p>当前活动没有提供热点标签，无法完成结构化排序。</p>
-        <el-button size="small" @click="regenerate">请老师重新生成</el-button>
+        <el-button size="small" :disabled="locked" @click="regenerate">请老师重新生成</el-button>
       </div>
     </div>
 
-    <div v-else-if="activityType === 'FORMULA_DERIVATION' && inputKind === 'STEPS' && stepItems.length" class="step-list">
-      <label v-for="(step, index) in stepItems" :key="step.id" class="step-row">
-        <span class="blank-label">{{ step.title }}</span>
-        <el-input v-model="stepValues[index]" :disabled="disabled" :placeholder="step.body || '写出这一步的推导'" />
+    <div v-else-if="activityType === 'FORMULA_DERIVATION' && inputKind === 'STEPS'" class="step-list">
+      <label v-for="(_value, index) in stepValues" :key="index" class="step-row">
+        <span class="blank-label">{{ stepItems[index]?.title || `第 ${index + 1} 步` }}</span>
+        <el-input v-model="stepValues[index]" :disabled="locked" placeholder="写出这一步的推导" />
       </label>
+      <el-button v-if="!stepItems.length" size="small" :disabled="locked || stepValues.length >= 20" @click="stepValues.push('')">添加推导步骤</el-button>
+      <el-button v-if="!stepItems.length && stepValues.length > 1" size="small" :disabled="locked" @click="stepValues.pop()">移除最后一步</el-button>
     </div>
 
     <div v-else-if="activityType === 'AUDIO_EXERCISE' && inputKind === 'DICTATION'" class="short-row">
-      <el-input v-model="dictation" :disabled="disabled" placeholder="写下你听到的内容（文字转写）" />
+      <el-input v-model="dictation" :disabled="locked" placeholder="写下你听到的内容（文字转写）" />
     </div>
 
-    <div v-else-if="activityType === 'VIDEO_ANALYSIS'" class="video-answer">
+    <div v-else-if="activityType === 'VIDEO_ANALYSIS' && inputKind === 'TIMESTAMP_ANSWER'" class="video-answer">
       <div class="video-row">
         <span class="blank-label">时间点</span>
-        <el-input v-model="videoTimestamp" :disabled="disabled" placeholder="例如 01:23" />
+        <el-input v-model="videoTimestamp" :disabled="locked" placeholder="例如 01:23" />
       </div>
       <el-input
         v-model="videoText"
         type="textarea"
         :rows="3"
         resize="none"
-        :disabled="disabled"
+        :disabled="locked"
         placeholder="说明这个时间点发生了什么、为什么重要"
-      />
-    </div>
-
-    <div v-else-if="activityType === 'PRACTICAL_TASK'" class="short-row">
-      <ul v-if="checklistItems.length" class="checklist">
-        <li v-for="(item, index) in checklistItems" :key="index">{{ item }}</li>
-      </ul>
-      <el-input
-        v-model="shortText"
-        type="textarea"
-        :rows="4"
-        resize="none"
-        :disabled="disabled"
-        placeholder="描述你的操作步骤、交付物和检查结果"
       />
     </div>
 
@@ -647,13 +679,13 @@ function regenerate(): void {
         type="textarea"
         :rows="3"
         resize="none"
-        :disabled="disabled"
+        :disabled="locked"
         placeholder="用目标语言完成这一轮对话"
       />
     </div>
 
     <div v-else-if="activityType === 'CODE_DEMO' && inputKind === 'PREDICT_OUTPUT'" class="short-row">
-      <el-input v-model="prediction" :disabled="disabled" placeholder="先不要运行，猜一猜输出是什么" />
+      <el-input type="textarea" :rows="3" v-model="prediction" :disabled="locked" placeholder="先不要运行，猜一猜输出是什么" />
     </div>
 
     <div v-else class="short-row">
@@ -662,7 +694,7 @@ function regenerate(): void {
         type="textarea"
         :rows="4"
         resize="none"
-        :disabled="disabled"
+        :disabled="locked"
         :maxlength="8000"
         :placeholder="
           activityType === 'IMAGE_ANALYSIS'
@@ -674,12 +706,14 @@ function regenerate(): void {
       />
     </div>
 
-    <div class="activity-actions">
+    <p v-if="validationMessage && !completed && !unsupported" class="activity-note" role="status">{{ validationMessage }}</p>
+    <p v-if="completed" class="activity-note">活动已提交，答案与反馈从服务端恢复；本次结果不等于长期掌握度。</p>
+    <div v-if="!confirmOnly" class="activity-actions">
       <span class="activity-tip">
-        评价模式：{{ evaluationMode }}；提交后由老师评价。
+        评价模式：{{ evaluationMode }}；结果以服务端返回为准。
       </span>
       <el-button type="primary" size="small" :disabled="!canSubmit" @click="submit">
-        {{ confirmOnly ? '我已阅读，继续' : '提交回答' }}
+        提交回答
       </el-button>
     </div>
   </section>
