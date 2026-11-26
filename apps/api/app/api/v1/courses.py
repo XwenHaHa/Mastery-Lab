@@ -1,4 +1,4 @@
-"""课程、章节、知识点与学习状态接口（P1.1 建，P1.2 补齐管理能力）。
+﻿"""课程、章节、知识点与学习状态接口（P1.1 建，P1.2 补齐管理能力）。
 
 路径分两类，指向同一批服务函数：
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ...core.response import ApiResponse, AppError, success
 from ...schemas.course import (
@@ -33,8 +34,9 @@ from ...schemas.course import (
     PointStatusUpdate,
     ReorderRequest,
 )
+from ...schemas.source_document import SourceDocumentPreview
 from ...services import course_service
-from ...services.materials import MaterialError, delete_material_files, parse_material, save_material
+from ...services.materials import MaterialError, SavedMaterial, delete_material_files, parse_material, save_material
 from ..deps import db_session
 
 router = APIRouter(prefix="/courses", tags=["courses"])
@@ -64,20 +66,44 @@ def list_courses(
     summary="上传教材并解析为课程草稿（需要用户确认才创建正式课程）",
 )
 async def upload_material(
-    file: UploadFile = File(..., description="Markdown(.md/.markdown/.txt) 或 PDF(.pdf)"),
+    file: UploadFile = File(..., description="Markdown(.md/.markdown/.txt)、PDF(.pdf) 或 Word(.docx)"),
     session: Session = Depends(db_session),
 ) -> ApiResponse:
-    saved = None
     try:
         saved = await save_material(file)
-        parsed = parse_material(saved)
+        # One awaited worker owns parsing AND all Session use. Never dispatch
+        # concurrent tasks sharing a Session or block the async event loop.
+        detail = await run_in_threadpool(_import_saved, session, saved)
     except MaterialError as exc:
-        if saved is not None:
-            delete_material_files(saved.relative_path)
         raise _rethrow(exc) from exc
-
-    detail = course_service.create_draft(session, saved, parsed)
+    except Exception as exc:
+        # Do not expose SQLite errors, absolute paths, XML or raw parser traces.
+        raise AppError("教材导入失败，请检查文件内容、磁盘空间及写入权限后重试", code=1016, status_code=500) from exc
     return success(detail, message="解析完成，请确认课程结构")
+
+
+def _import_saved(session: Session, saved: SavedMaterial) -> CourseDetail:
+    try:
+        parsed = parse_material(saved)
+    except BaseException:
+        delete_material_files(saved.relative_path)
+        raise
+    # create_draft owns rollback and cleanup once persistence has started.
+    return course_service.create_draft(session, saved, parsed)
+
+
+@router.get(
+    "/{course_id}/source-document", response_model=ApiResponse[SourceDocumentPreview],
+    summary="分页读取教材结构化来源（旧教材返回 available=false）",
+)
+def get_source_document(
+    course_id: int,
+    point_id: int | None = Query(default=None, alias="pointId", ge=1),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+    session: Session = Depends(db_session),
+) -> ApiResponse:
+    return success(course_service.get_source_document(session, course_id, point_id=point_id, offset=offset, limit=limit))
 
 
 @router.get("/{course_id}", response_model=ApiResponse[CourseDetail], summary="课程详情（含章节与知识点目录）")

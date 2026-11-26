@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -14,12 +14,12 @@ import {
 
 import { courseApi, uploadCourseMaterial } from '@/api'
 import { ApiError } from '@/api/client'
+import SourceDocumentPreview from '@/components/SourceDocumentPreview.vue'
+import { sourceTypeLabel, validateCourseFile } from '@/utils/sourceTypes'
 import type { Chapter, CourseDetail, KnowledgePoint } from '@/api/types'
 
 const router = useRouter()
 
-const MAX_BYTES = 20 * 1024 * 1024
-const ALLOWED = ['.md', '.markdown', '.txt', '.pdf']
 
 const step = ref<'upload' | 'preview'>('upload')
 const uploading = ref(false)
@@ -53,7 +53,7 @@ function formatBytes(bytes: number): string {
 
 function openPicker(): void {
   errorMessage.value = ''
-  fileInput.value?.click()
+  if (!uploading.value) fileInput.value?.click()
 }
 
 function onFileChange(event: Event): void {
@@ -70,20 +70,9 @@ function onDrop(event: DragEvent): void {
 }
 
 async function startUpload(file: File): Promise<void> {
-  errorMessage.value = ''
-  const ext = extension(file.name)
-  if (!ALLOWED.includes(ext)) {
-    errorMessage.value = `不支持的文件类型 ${ext || '（无扩展名）'}，请选择 Markdown（.md/.markdown/.txt）或 PDF（.pdf）。`
-    return
-  }
-  if (file.size > MAX_BYTES) {
-    errorMessage.value = `文件 ${formatBytes(file.size)} 超过 20 MB 上限。`
-    return
-  }
-  if (file.size === 0) {
-    errorMessage.value = '文件是空的（0 字节），请选择有内容的教材。'
-    return
-  }
+  if (uploading.value) return
+  errorMessage.value = validateCourseFile(file)
+  if (errorMessage.value) return
 
   pickedFile.value = file
   uploading.value = true
@@ -333,7 +322,7 @@ function resetUpload(): void {
       <div>
         <h2 class="ml-page-title">导入教材</h2>
         <p class="ml-page-desc">
-          支持 Markdown 与带文本层的 PDF。文件只保存在本机 data/courses 下，解析在本地完成，
+          支持 Markdown、带文本层的 PDF 与 DOCX。文件只保存在本机 data/courses 下，解析在本地完成，
           生成的结构需要你确认后才会成为正式课程。
         </p>
       </div>
@@ -355,9 +344,9 @@ function resetUpload(): void {
       >
         <el-icon :size="26" class="dropzone-icon"><UploadFilled /></el-icon>
         <p class="dropzone-title">{{ uploading ? '正在上传…' : '把教材拖到这里，或点击选择文件' }}</p>
-        <p class="dropzone-hint">Markdown（.md / .markdown / .txt）· PDF（.pdf）· 单个文件最大 20 MB</p>
+        <p class="dropzone-hint">Markdown（.md / .markdown / .txt）· PDF（.pdf）· DOCX（.docx）· 单个文件最大 20 MB</p>
         <p v-if="fileMeta" class="dropzone-file">{{ fileMeta }}</p>
-        <input ref="fileInput" type="file" accept=".md,.markdown,.txt,.pdf" hidden @change="onFileChange" />
+        <input ref="fileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx" hidden @change="onFileChange" />
       </div>
 
       <div v-if="uploading" class="upload-progress">
@@ -379,6 +368,8 @@ function resetUpload(): void {
       <ul class="notes">
         <li>扫描版 PDF 没有文本层，当前版本会明确提示无法识别，不会编造章节。</li>
         <li>Markdown 按标题层级解析：一级标题作课程名，二级为章节，三到六级为知识点。</li>
+        <li>DOCX 保留标题、列表、表格及图片位置；不支持 .doc / .docm，不复刻 Word 分页版式，不进行 OCR。</li>
+        <li>复杂对象或不支持的内容会给出解析警告，请检查只读源文档预览后再确认。</li>
         <li>解析结果只是建议，确认之前可以自由改名、增删和调整顺序。</li>
       </ul>
     </section>
@@ -391,7 +382,7 @@ function resetUpload(): void {
           <el-icon :size="13"><Document /></el-icon>
           <span>{{ detail.sourceName }}</span>
           <span class="dot">·</span>
-          <span>{{ detail.sourceType === 'pdf' ? 'PDF' : 'Markdown' }}</span>
+          <span>{{ sourceTypeLabel(detail.sourceType) }}</span>
           <span class="dot">·</span>
           <span>{{ formatBytes(detail.sourceBytes) }}</span>
           <span class="dot">·</span>
@@ -469,6 +460,8 @@ function resetUpload(): void {
           添加章节
         </button>
       </div>
+
+      <SourceDocumentPreview v-if="detail.sourceType === 'docx'" :course-id="detail.id" />
 
       <footer class="preview-foot">
         <p class="foot-note">确认后会创建课程记录，并把每个知识点的学习状态初始化为「未学习」。</p>

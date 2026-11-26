@@ -1,8 +1,10 @@
 # Mastery Lab
 
-本地优先、面向公众分发的 **通用型 AI 互动教学平台**。用户导入 Markdown / PDF 教材，AI 按知识点主动讲解、演示，再一次提出一个问题，依据学生回答推进学习。面向编程、数学、语言、理论与实践知识，不以编程为唯一中心。
+本地优先、面向公众分发的 **通用型 AI 互动教学平台**。用户导入 Markdown / PDF / DOCX 教材，AI 按知识点主动讲解、演示，再一次提出一个问题，依据学生回答推进学习。面向编程、数学、语言、理论与实践知识，不以编程为唯一中心。
 
-当前进度：P0–P1.6 已有实现；**P1.7 A–D 已实现并通过本地回归，E 四学科真实模型验收尚未完成**。实际完成度、测试结果与真实模型阻塞见 `docs/P17_DELIVERY_REPORT.md`，活动支持边界见 `docs/P17_ACTIVITIES.md`。网页代码编辑器、实际代码执行、终端与实操交付物仍未实现，不把文本回答当作代码运行或实操证据。
+当前进度：**P2.1 DOCX 已实现，测试与边界见 `docs/P21_DELIVERY_REPORT.md`**。P0–P1.6 已有实现；**P1.7 A–D 已实现并通过本地回归，E 四学科真实模型验收尚未完成**。实际完成度、测试结果与真实模型阻塞见 `docs/P17_DELIVERY_REPORT.md`，活动支持边界见 `docs/P17_ACTIVITIES.md`。网页代码编辑器、实际代码执行、终端与实操交付物仍未实现，不把文本回答当作代码运行或实操证据。
+
+P2.1 新增 DOCX 导入与来源预览，测试证据和限制见 `docs/P21_DELIVERY_REPORT.md`；本轮不进入 P2.2，也不改变 P1.7 真实模型验收状态。
 
 新教学进度默认采用 v2 八阶段；已有 v1 六阶段会话保持原版本。数据库仍为 schema 9。十四类协议并不代表十四类所有交互都支持：录音、人工批改、实操交付物明确禁用；图像/音频/视频只供浏览器预览，模型当前只接收文件名与文字说明，不宣称已观看或听取素材。
 
@@ -45,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
 powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
 ```
 
-**已有旧库时先备份再升级。** 当前后端启动会执行增量迁移（P1.3=4、P1.4=5、P1.5=6、P1.6=9；P1.7 保持 9），只新增表/列，不删除用户课程与对话。要与日常实例并行，请在项目根目录另开 PowerShell，使用独立目录和端口（每个数据目录只启动一套服务）：
+**已有旧库时先备份再升级。** 当前后端启动会执行增量迁移（P1.3=4、P1.4=5、P1.5=6、P1.6=9；P1.7/P2.1 保持 9），只新增表/列，不删除用户课程与对话。要与日常实例并行，请在项目根目录另开 PowerShell，使用独立目录和端口（每个数据目录只启动一套服务）：
 
 ```powershell
 $env:MASTERY_LAB_DATA_DIR = Join-Path $PWD 'data\qa-p0-20261118'
@@ -70,9 +72,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop.ps1
 ## 4. 导入教材与课程中心
 
 1. 左侧「课程中心」→「导入教材」。
-2. 拖入或选择文件：Markdown（`.md` / `.markdown` / `.txt`）或 PDF（`.pdf`），单个文件最大 20 MB。
+2. 拖入或选择文件：Markdown（`.md` / `.markdown` / `.txt`）、PDF（`.pdf`）或 Word（`.docx`），单个文件最大 20 MB。
 3. 上传后自动解析，进入结构预览：
    - Markdown：`#` 作课程名、`##` 作章节、`###`–`######` 作知识点，代码围栏连同语言标识一起保留；
+   - DOCX：保留标题层级、段落顺序、列表、合并/嵌套表格、内嵌图片、链接与必要格式；导入页和知识点页可预览来源，不支持的对象明确提示；
    - PDF：抽取文本层后按「第 X 章」「1.2 标题」「全大写短行」等启发式识别章节，识别不到就按页组织并在页面上提示；
    - 扫描版 PDF 没有文本层时**明确报错**（HTTP 422），不伪造解析结果。
 4. 在预览页可以直接改名、删除章节/知识点、上下移动顺序、添加章节或知识点。
@@ -161,7 +164,7 @@ Mastery Lab/
 │   │   │   ├── core/          # 配置、统一响应、密钥加密
 │   │   │   ├── db/            # 引擎、会话、ORM 模型（模型配置 + 课程三表）
 │   │   │   ├── schemas/       # Pydantic 模型（对外 camelCase）
-│   │   │   ├── services/      # 模型配置、教材存储、md/pdf 解析、课程业务
+│   │   │   ├── services/      # 模型配置、教材存储、md/pdf/docx 解析、课程业务
 │   │   │   └── api/v1/        # health · models · courses
 │   │   ├── requirements.txt
 │   │   └── .env.example
@@ -182,7 +185,7 @@ Mastery Lab/
 ## 9. 数据与安全
 
 - 所有数据都在本机 `data/` 目录；数据库 `data/mastery_lab.db`（SQLite，WAL）。
-- 教材原文按 `data/courses/<随机目录>/<原文件名>` 保存，路径只存相对 `data/` 的形式，换机器可用。
+- 教材原文按 `data/courses/<随机目录>/source.<扩展名>` 保存，路径只存相对 `data/` 的形式，换机器可用。
 - API Key 两种存储方案：Windows 上优先 **DPAPI**（`dpapi:v1:` 前缀，按当前 Windows 用户加密）；
   Windows 加密失败则拒绝保存，不自动降级；非 Windows 使用 **Fernet + 本地主密钥文件**（`data/secrets/master.key`）。旧 Fernet 密文仍支持读取。
 - 模型接口不返回密钥字符，也不记录密钥。`apiKeyHint` 只返回 `****`，包括读取旧版记录时。
@@ -250,3 +253,20 @@ apps\api\.venv\Scripts\python.exe docs\qa\p15_ui_flow.py
 ```
 
 截图与结果在 `docs/qa/p15-screenshots/`、`docs/qa/p15-ui-result.json`；交付说明见 `docs/P15_DELIVERY_REPORT.md`。
+
+
+## DOCX 教材导入（P2.1）
+
+已有项目升级后先更新后端依赖，再按第 2 节启动：
+
+```powershell
+apps\api\.venv\Scripts\python.exe -m pip install -r apps\api\requirements.txt
+```
+
+1. 打开「课程」→「导入教材」，选择 `.docx`（也继续支持 Markdown、TXT、带文本层 PDF）。
+2. 检查解析警告、目录和来源预览；表格可查看合并与嵌套结构，图片按原位置显示。
+3. 如需调整，编辑课程/章节/知识点名称，再「确认创建课程」。
+4. 进入知识点可阅读/编辑正文，并打开来源预览核对原文。原始来源快照不因正文编辑而改变。
+5. 无标题文档按原顺序生成；复杂编号/浮动布局/公式/对象会提示限制。DOCX 内扫描图片**不做 OCR**，图片引用**不代表模型已看懂图像**。
+
+测试资料在 `docs/qa/fixtures/docx/`。本轮不修改数据库 schema，也不自动重导入旧课程。详细安全限额见 `apps/api/.env.example`。

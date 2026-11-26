@@ -1,4 +1,4 @@
-"""教材上下文与历史裁剪（P1.6-D 起由 prompt_assembler 统一组装）。
+﻿"""教材上下文与历史裁剪（P1.6-D 起由 prompt_assembler 统一组装）。
 
 本模块保留：
 - build_context_block：课程 → 章节 → 知识点 → 教材原文；
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from ..core.config import settings
 from ..db.models import ChatMessage, Chapter, Course, KnowledgePoint
+from .source_document import source_context
 
 
 def _clip(text: str | None, limit: int) -> tuple[str, bool]:
@@ -64,6 +65,9 @@ def build_context_block(
     lines.append(
         "请只围绕这个知识点教学；教材原文是事实依据，补充通用知识时必须用「补充：」标明。"
     )
+    note = source_context(course, point)
+    if note:
+        lines.append(note)
     return "\n".join(lines)
 
 

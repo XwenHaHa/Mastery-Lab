@@ -1,4 +1,4 @@
-# Mastery Lab 数据库（P0 至 P1.7 实际结构）
+# Mastery Lab 数据库（P0 至 P2.1 实际结构）
 
 - 引擎：SQLite 3（Python 内置 `sqlite3` 驱动）
 - 文件：`data/mastery_lab.db`（可用 `MASTERY_LAB_DATABASE_URL` 覆盖）
@@ -67,16 +67,16 @@ CREATE UNIQUE INDEX ix_model_configs_name ON model_configs (name);
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | INTEGER PK | |
-| `title` | VARCHAR(200) | 课程名（默认取教材首个 H1 / PDF 标题） |
+| `title` | VARCHAR(200) | 课程名（默认取教材首个 H1 / PDF 标题 / DOCX 标题） |
 | `description` | TEXT | 课程简介（默认取首段正文） |
-| `source_type` | VARCHAR(16) | `markdown` / `pdf` |
+| `source_type` | VARCHAR(16) | `markdown` / `pdf` / `docx` |
 | `source_name` | VARCHAR(255) | 原始文件名（仅展示） |
-| `source_file` | VARCHAR(400) | 相对 `data/` 的路径，如 `courses/ab12cd34ef56/xxx.md` |
+| `source_file` | VARCHAR(400) | 相对 `data/` 的路径，如 `courses/ab12cd34ef56/source.md`（历史文件路径不改写） |
 | `source_sha256` | VARCHAR(64) | 原文哈希，可用于去重与排查 |
 | `source_bytes` | INTEGER | 文件大小 |
 | `status` | VARCHAR(16) | `draft`（导入预览中）/ `active`（正式课程），带索引 |
-| `parse_meta` | TEXT | JSON：`{warnings:[...], stats:{chapters,knowledgePoints,codeBlocks,characters,pages}}` |
-| `icon` | VARCHAR(16) | P1.2 新增：单字符图标（用户可选），空串表示按来源类型显示 MD/PDF 徽标 |
+| `parse_meta` | TEXT | JSON：warnings/stats；DOCX 额外保存版本化 `source_document`，详见 P2.1 节 |
+| `icon` | VARCHAR(16) | P1.2 新增：单字符图标（用户可选），空串表示按来源类型显示 MD/PDF/DOCX 徽标 |
 | `last_studied_at` | DATETIME | P1.2 新增：最近一次学习时间（UTC，naive 存库），没学过为 NULL |
 | `created_at` / `updated_at` | DATETIME | UTC |
 
@@ -369,3 +369,31 @@ P1.6 只做增量：新增列全部带默认值，新表由 `create_all()` 创�
 - 删除单个素材不级联删除活动；删除整个课程仍维持原有课程级联语义。文件暂存回滚只覆盖正常异常，不保证进程崩溃跨资源原子性。
 
 升级前仍应备份数据库及对应 materials 目录。没有为了 P1.7 重写日常用户库；隔离验收库与原始凭据不应提交仓库。
+
+## P2.1 DOCX 来源快照（2026-11-26；不变更表结构）
+
+数据库版本仍是 **schema 9**，未新增表/列，不重置旧库。Markdown/PDF 旧 `parse_meta` 保持兼容。
+
+`courses.parse_meta` 在已有 warnings/stats 之外可包含 `source_document`：
+
+```json
+{
+  "schema_version": 1,
+  "parser_version": "docx-v1",
+  "document_id": "服务端 UUID",
+  "source_type": "docx",
+  "source_name": "教材.docx",
+  "source_sha256": "原文件 SHA-256",
+  "blocks": [],
+  "point_sources": {"知识点ID": ["来源块ID"]},
+  "warnings": []
+}
+```
+
+来源块字段为 `id/content_type/content/hierarchy/order_index/source_location/material_refs/metadata`。段落保存原文本与有序 runs；run 保存粗体/斜体/下划线/链接和图片 key/material_id。表格保存 rows/columns 以及单元格 row/column/row_span/col_span/blocks，不复制合并格正文。hierarchy 保存标题 id/level/title 路径。
+
+- 块 `order_index` 从 0 起；段落/表格/行/列/run 定位从 1 起；段落编号按实际遍历的正文与表格内段落累计。`part` 为 OOXML 包内位置，不是本机绝对路径。
+- 图片 bytes 不进入 JSON；图片通过 Material 存储，其 `source_ref` 记录来源 document_id、image_key 和位置数组。同一 DOCX 内相同 bytes 去重；不同课程不共享文件，以保持所有权与删除隔离。
+- 原始 DOCX 保存于 `source_file` 指向的 `courses/<uuid>/source.docx`，hash 不因知识点改名、重排或正文编辑变化。
+- 来源快照不可通过编辑接口改写；知识点 ID 映射在重排/改名后保持。删除点/章移除映射；新建点没有伪造来源。课程整体删除复用已有文件暂存/数据库回滚补偿。
+- 分页来源接口避免默认课程详情返回完整块树；仅在显式打开来源预览时加载。

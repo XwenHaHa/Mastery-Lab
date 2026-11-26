@@ -1,4 +1,4 @@
-/** 与后端 camelCase 响应一一对应的类型定义。 */
+﻿/** 与后端 camelCase 响应一一对应的类型定义。 */
 
 export interface HealthPayload {
   status: 'ok' | 'degraded'
@@ -114,13 +114,96 @@ export interface Chapter {
   progress: number
 }
 
+/** P2.1: envelope fields are camelCase; immutable source blocks retain snake_case. */
+export type CourseSourceType = 'markdown' | 'pdf' | 'docx'
+
+export interface SourceLocation {
+  readonly part: string
+  readonly paragraph_index?: number
+  readonly table_index?: number
+  readonly row?: number
+  readonly column?: number
+  readonly run_index?: number
+  readonly [key: string]: unknown
+}
+
+export interface SourceRun {
+  readonly text: string
+  readonly bold?: boolean
+  readonly italic?: boolean
+  readonly underline?: boolean
+  readonly href?: string
+  readonly image_key?: string
+  readonly material_id?: number
+}
+
+export interface SourceTableCell {
+  /** Source table coordinates are 1-based, unlike order_index. */
+  readonly row: number
+  readonly column: number
+  readonly row_span: number
+  readonly col_span: number
+  readonly blocks: readonly SourceBlock[]
+}
+
+export interface SourceContent {
+  readonly text?: string
+  readonly runs?: readonly SourceRun[]
+  readonly rows?: number
+  readonly columns?: number
+  readonly cells?: readonly SourceTableCell[]
+}
+
+export interface SourceListMetadata {
+  readonly ordered: boolean
+  readonly level: number
+  readonly number?: number
+  readonly format?: string
+  readonly marker?: string
+}
+
+export interface SourceBlock {
+  readonly id: string
+  readonly content_type: string
+  readonly content: SourceContent
+  readonly hierarchy: readonly { readonly id?: string; readonly level: number; readonly title: string }[]
+  /** Top-level source order is 0-based. */
+  readonly order_index: number
+  readonly source_location: SourceLocation
+  readonly material_refs: readonly number[]
+  readonly metadata: {
+    readonly heading_level?: number
+    readonly is_title?: boolean
+    readonly list?: SourceListMetadata
+    readonly [key: string]: unknown
+  }
+}
+
+export interface SourceDocumentPage {
+  readonly available: boolean
+  readonly documentId: string
+  readonly sourceName: string
+  readonly sourceType: CourseSourceType
+  readonly total: number
+  readonly offset: number
+  readonly limit: number
+  readonly blocks: readonly SourceBlock[]
+  readonly warnings: readonly string[]
+}
+
+export interface SourceDocumentQuery {
+  pointId?: number | null
+  offset?: number
+  limit?: number
+}
+
 export interface CourseSummary {
   id: number
   title: string
   description: string
   status: 'draft' | 'active'
   icon: string
-  sourceType: 'markdown' | 'pdf'
+  sourceType: CourseSourceType
   sourceName: string
   sourceBytes: number
   chapterCount: number

@@ -1,4 +1,4 @@
-"""教材文件存储与解析调度（P1.1）。
+﻿"""教材文件存储与解析调度（P1.1）。
 
 安全约束：
 - 文件名只取 basename，过滤控制字符，长度截断；绝不使用客户端路径拼接；
@@ -12,12 +12,12 @@ from __future__ import annotations
 import hashlib
 import io
 import re
-import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from ..core.config import settings
 from .md_parser import ParsedMaterial, parse_markdown
@@ -28,6 +28,7 @@ SUPPORTED_SUFFIXES = {
     ".markdown": "markdown",
     ".txt": "markdown",
     ".pdf": "pdf",
+    ".docx": "docx",
 }
 MAX_NAME_LEN = 120
 CHUNK = 1024 * 1024
@@ -54,7 +55,7 @@ class SavedMaterial:
 
 
 def _safe_display_name(raw: str) -> str:
-    name = Path(raw or "material").name
+    name = (raw or "material").replace("\\", "/").rsplit("/", 1)[-1]
     name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip() or "material"
     if len(name) > MAX_NAME_LEN:
         stem, dot, suffix = name.rpartition(".")
@@ -84,71 +85,73 @@ def absolute_source_path(relative_path: str) -> Path:
 
 
 async def save_material(upload: UploadFile) -> SavedMaterial:
-    display_name = _safe_display_name(upload.filename or "")
-    suffix = Path(display_name).suffix.lower()
-    source_type = SUPPORTED_SUFFIXES.get(suffix)
-    if source_type is None:
-        raise MaterialError(
-            f"不支持的文件类型 {suffix or '（无扩展名）'}，目前支持 Markdown（.md/.markdown/.txt）与 PDF（.pdf）",
-            status_code=415,
-            code=1008,
-        )
-
-    settings.courses_dir.mkdir(parents=True, exist_ok=True)
-    folder = settings.courses_dir / uuid.uuid4().hex[:12]
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / display_name
-
-    digest = hashlib.sha256()
-    size = 0
-    buffer = io.BytesIO()
+    # Read/validate before creating a directory, so oversized/empty uploads leave
+    # no folders behind. The source is stored under a server-controlled filename.
     try:
-        while True:
-            chunk = await upload.read(CHUNK)
-            if not chunk:
-                break
-            size += len(chunk)
-            if size > settings.max_material_bytes:
+        display_name = _safe_display_name(upload.filename or "")
+        suffix = Path(display_name).suffix.lower()
+        source_type = SUPPORTED_SUFFIXES.get(suffix)
+        if source_type is None:
+            raise MaterialError(
+                "不支持的文件类型，目前支持 Markdown（.md/.markdown/.txt）、PDF（.pdf）与 Word（.docx）",
+                status_code=415, code=1008,
+            )
+        buffer = io.BytesIO()
+        while chunk := await upload.read(CHUNK):
+            if buffer.tell() + len(chunk) > settings.max_material_bytes:
                 raise MaterialError(
                     f"文件超过 {settings.max_material_bytes // (1024 * 1024)} MB 上限",
-                    status_code=413,
-                    code=1009,
+                    status_code=413, code=1009,
                 )
-            digest.update(chunk)
             buffer.write(chunk)
+        data = buffer.getvalue()
+        if not data:
+            raise MaterialError("文件是空的（0 字节），请选择有内容的教材", code=1010)
+        if source_type == "pdf":
+            if not data.lstrip().startswith(b"%PDF"):
+                raise MaterialError("文件扩展名是 .pdf，但内容不是有效的 PDF", code=1011)
+        elif source_type == "docx":
+            if not data.startswith(b"PK\x03\x04"):
+                raise MaterialError("文件扩展名是 .docx，但内容不是有效的 DOCX", code=1015)
+        else:
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                try:
+                    data.decode("gb18030")
+                except UnicodeDecodeError as exc:
+                    raise MaterialError("文件不是有效的 UTF-8 / GB18030 文本，可能已损坏", code=1012) from exc
+        return await run_in_threadpool(_store_material, data, display_name, suffix, source_type)
     finally:
         await upload.close()
 
-    if size == 0:
-        shutil.rmtree(folder, ignore_errors=True)
-        raise MaterialError("文件是空的（0 字节），请选择有内容的教材", status_code=400, code=1010)
 
-    data = buffer.getvalue()
-    if source_type == "pdf":
-        if not data.lstrip()[:5].startswith(b"%PDF"):
-            shutil.rmtree(folder, ignore_errors=True)
-            raise MaterialError("文件扩展名是 .pdf，但内容不是有效的 PDF", status_code=400, code=1011)
-    else:
-        # 文本类：尝试严格解码，失败时交给上层用宽松模式读取并提示
+def _store_material(data: bytes, display_name: str, suffix: str, source_type: str) -> SavedMaterial:
+    settings.courses_dir.mkdir(parents=True, exist_ok=True)
+    folder = _within_courses(settings.courses_dir / uuid.uuid4().hex)
+    folder.mkdir()  # Never reuse or clean up another operation's directory.
+    target = folder / f"source{suffix}"
+    created = False
+    try:
+        with target.open("xb") as handle:
+            created = True
+            handle.write(data)
+        return SavedMaterial(
+            relative_path=target.relative_to(settings.data_dir.resolve()).as_posix(),
+            absolute_path=target,
+            display_name=display_name,
+            source_type=source_type,
+            size_bytes=len(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+    except BaseException:
+        if created:
+            target.unlink(missing_ok=True)
         try:
-            data.decode("utf-8")
-        except UnicodeDecodeError:
-            try:
-                data.decode("gb18030")
-            except UnicodeDecodeError as exc:
-                shutil.rmtree(folder, ignore_errors=True)
-                raise MaterialError("文件不是有效的 UTF-8 / GB18030 文本，可能已损坏", status_code=400, code=1012) from exc
-
-    target.write_bytes(data)
-    relative = target.relative_to(settings.data_dir).as_posix()
-    return SavedMaterial(
-        relative_path=relative,
-        absolute_path=target,
-        display_name=display_name,
-        source_type=source_type,
-        size_bytes=size,
-        sha256=digest.hexdigest(),
-    )
+            folder.rmdir()  # Empty, exact operation-owned directory only.
+        except OSError:
+            pass
+        raise
 
 
 def read_material_text(absolute_path: Path) -> str:
@@ -168,6 +171,14 @@ def parse_material(saved: SavedMaterial) -> ParsedMaterial:
             return parse_pdf(saved.absolute_path, fallback_title)
         except PdfNoTextError as exc:
             raise MaterialError(str(exc), status_code=422, code=1013) from exc
+    if saved.source_type == "docx":
+        from .docx_package import DocxParseError
+        from .docx_parser import parse_docx
+
+        try:
+            return parse_docx(saved.absolute_path, fallback_title)
+        except DocxParseError as exc:
+            raise MaterialError(str(exc), status_code=422, code=1015) from exc
     text = read_material_text(saved.absolute_path)
     if not text.strip():
         raise MaterialError("教材内容为空，没有可解析的正文", status_code=400, code=1014)

@@ -1,6 +1,7 @@
 """P1.7 frontend: real Vue/Element Plus components; deterministic HTTP fixtures, NOT real AI.
 Run: python docs/qa/p17_frontend_test.py (starts isolated Vite, closes it on exit).
 Browser: PLAYWRIGHT_CHROMIUM_EXECUTABLE, then Playwright default, then existing local fallback. Never downloads browsers.
+PLAYWRIGHT_FFMPEG_EXECUTABLE optionally uses an installed VP8-capable FFmpeg to create the video fixture.
 No existing backend/database/provider is changed. Real-material tests start an isolated local API/database. Results and screenshots are under apps/web/tests/artifacts.
 """
 import json
@@ -545,15 +546,33 @@ def real_material_tests(page, base):
     wav=io.BytesIO()
     with wave.open(wav,'wb') as out:
         out.setnchannels(1);out.setsampwidth(2);out.setframerate(8000);out.writeframes(b'\0\0'*4000)
-    # Playwright's installed FFmpeg records a valid local video fixture. Canvas
-    # MediaRecorder produced header-only WebM in this Windows headless browser.
-    video_context=page.context.browser.new_context(record_video_dir=str(ARTIFACTS),record_video_size={'width':128,'height':128})
-    video_page=video_context.new_page()
-    video_page.set_content('<body style="background:blue;color:white">P17 local video fixture</body>')
-    video_page.wait_for_timeout(1000)  # fixture duration, not a UI readiness wait
-    recording=video_page.video
-    video_context.close()
-    video=Path(recording.path()).read_bytes()
+    # Optional installed FFmpeg override avoids Playwright recorder/version coupling.
+    # This still creates a real VP8/WebM which the browser must decode below.
+    ffmpeg = os.environ.get('PLAYWRIGHT_FFMPEG_EXECUTABLE', '').strip()
+    if ffmpeg:
+        executable = Path(ffmpeg).expanduser().resolve()
+        assert executable.is_file(), f'FFmpeg executable not found: {executable}'
+        video_page = page.context.browser.new_page(viewport={'width':128,'height':128})
+        try:
+            video_page.set_content('<body style="background:blue;color:white">P17 local video fixture</body>')
+            frame = video_page.screenshot(type='jpeg')
+        finally:
+            video_page.close()
+        encoded = subprocess.run([str(executable), '-loglevel', 'error', '-f', 'image2pipe',
+            '-framerate', '10', '-vcodec', 'mjpeg', '-i', 'pipe:0', '-c:v', 'libvpx',
+            '-an', '-f', 'webm', 'pipe:1'], input=frame * 10, capture_output=True, timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        assert encoded.returncode == 0, encoded.stderr.decode('utf-8', errors='replace')
+        video = encoded.stdout
+    else:
+        # Canvas MediaRecorder produced header-only WebM on Windows; record real frames.
+        video_context=page.context.browser.new_context(record_video_dir=str(ARTIFACTS),record_video_size={'width':128,'height':128})
+        video_page=video_context.new_page()
+        video_page.set_content('<body style="background:blue;color:white">P17 local video fixture</body>')
+        video_page.wait_for_timeout(1000)  # fixture duration, not a UI readiness wait
+        recording=video_page.video
+        video_context.close()
+        video=Path(recording.path()).read_bytes()
     assert len(video)>200,'Invalid generated video fixture'
     assets=[]
     for name,mime,kind,buffer in [('real.png','image/png','image',PNG),('real.wav','audio/wav','audio',wav.getvalue()),('real.webm','video/webm','video',video)]:

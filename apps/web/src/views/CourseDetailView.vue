@@ -1,5 +1,5 @@
-<script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+﻿<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -19,6 +19,8 @@ import {
 
 import { courseLibraryApi, materialApi } from '@/api'
 import { ApiError } from '@/api/client'
+import SourceDocumentPreview from '@/components/SourceDocumentPreview.vue'
+import { sourceTypeLabel } from '@/utils/sourceTypes'
 import type {
   Chapter,
   CourseDetail,
@@ -55,6 +57,10 @@ const collapsed = ref<Set<number>>(new Set())
 const selectedPointId = ref<number | null>(null)
 const pointDetail = ref<KnowledgePointDetail | null>(null)
 const pointLoading = ref(false)
+const readerTab = ref('content')
+let pointRequestSeq = 0
+let courseRequestSeq = 0
+onBeforeUnmount(() => { pointRequestSeq++; courseRequestSeq++; materialEpoch++ })
 
 /* ---------- 课程素材（P1.7-D） ---------- */
 const materials = ref<MaterialAsset[]>([])
@@ -125,6 +131,11 @@ watch(
 )
 
 async function load(): Promise<void> {
+  const requestSeq = ++courseRequestSeq
+  pointRequestSeq++
+  selectedPointId.value = null
+  pointDetail.value = null
+  course.value = null
   const id = courseId.value
   materialEpoch++
   materials.value = []
@@ -142,16 +153,18 @@ async function load(): Promise<void> {
   errorMessage.value = ''
   try {
     const detail = await courseLibraryApi.detail(id)
-    if (id !== courseId.value) return
+    if (requestSeq !== courseRequestSeq || id !== courseId.value) return
     course.value = detail
     // 进度接口只用来看"最近学习"，失败不影响主流程
-    progress.value = await courseLibraryApi.progress(id).catch(() => null)
+    const nextProgress = await courseLibraryApi.progress(id).catch(() => null)
+    if (requestSeq !== courseRequestSeq || id !== courseId.value) return
+    progress.value = nextProgress
     void loadMaterials(id)
     await pickInitialPoint()
   } catch (err) {
-    errorMessage.value = err instanceof ApiError ? err.message : '加载课程失败'
+    if (requestSeq === courseRequestSeq) errorMessage.value = err instanceof ApiError ? err.message : '加载课程失败'
   } finally {
-    loading.value = false
+    if (requestSeq === courseRequestSeq) loading.value = false
   }
 }
 
@@ -173,7 +186,10 @@ async function pickInitialPoint(): Promise<void> {
 }
 
 async function selectPoint(pointId: number): Promise<void> {
+  const requestSeq = ++pointRequestSeq
+  const ownerCourseId = courseId.value
   selectedPointId.value = pointId
+  pointDetail.value = null
   // 自动展开所在章节
   const owner = course.value?.chapters.find((chapter) =>
     chapter.knowledgePoints.some((point) => point.id === pointId),
@@ -185,12 +201,15 @@ async function selectPoint(pointId: number): Promise<void> {
   }
   pointLoading.value = true
   try {
-    pointDetail.value = await courseLibraryApi.point(pointId)
+    const point = await courseLibraryApi.point(pointId)
+    if (requestSeq !== pointRequestSeq || ownerCourseId !== courseId.value) return
+    pointDetail.value = point
   } catch (err) {
+    if (requestSeq !== pointRequestSeq || ownerCourseId !== courseId.value) return
     pointDetail.value = null
     ElMessage.error(err instanceof ApiError ? err.message : '加载知识点失败')
   } finally {
-    pointLoading.value = false
+    if (requestSeq === pointRequestSeq) pointLoading.value = false
   }
 }
 
@@ -616,7 +635,7 @@ function masteryClass(state: string): string {
             <p class="head-meta">
               <span>{{ course.sourceName }}</span>
               <span class="dot">·</span>
-              <span>{{ course.sourceType === 'pdf' ? 'PDF' : 'Markdown' }} {{ formatBytes(course.sourceBytes) }}</span>
+              <span>{{ sourceTypeLabel(course.sourceType) }} {{ formatBytes(course.sourceBytes) }}</span>
               <span class="dot">·</span>
               <span>{{ course.chapterCount }} 章 / {{ course.knowledgePointCount }} 知识点</span>
               <span class="dot">·</span>
@@ -870,11 +889,18 @@ function masteryClass(state: string): string {
             </div>
 
             <p v-if="pointDetail.completionSource === 'legacy_manual'" class="reader-desc">历史手工完成记录已保留；尚未通过本轮教学验证。</p>
-            <div v-if="hasContent" class="md-body reader-body" v-html="renderedContent" />
-            <div v-else class="reader-empty">
-              <p>这个知识点还没有正文。教材导入时它只有标题，或者你删掉了正文。</p>
-              <el-button :icon="Edit" @click="openPointInDialog">补充正文</el-button>
-            </div>
+            <el-tabs v-model="readerTab" class="reader-tabs">
+              <el-tab-pane label="知识点正文" name="content">
+                <div v-if="hasContent" class="md-body reader-body" v-html="renderedContent" />
+                <div v-else class="reader-empty">
+                  <p>这个知识点还没有正文。教材导入时它只有标题，或者你删掉了正文。</p>
+                  <el-button :icon="Edit" @click="openPointInDialog">补充正文</el-button>
+                </div>
+              </el-tab-pane>
+              <el-tab-pane label="源文档（只读）" name="source">
+                <SourceDocumentPreview v-if="readerTab === 'source' && selectedPointId !== null" :course-id="courseId" :point-id="selectedPointId" />
+              </el-tab-pane>
+            </el-tabs>
 
             <footer class="reader-foot">
               <el-button :icon="ArrowLeft" :disabled="!pointDetail.previousId" @click="goNeighbor('prev')">
@@ -913,7 +939,7 @@ function masteryClass(state: string): string {
               :class="{ active: courseForm.icon === choice }"
               @click="courseForm.icon = choice"
             >
-              {{ choice || (course?.sourceType === 'pdf' ? 'PDF' : 'MD') }}
+              {{ choice || (sourceTypeLabel(course?.sourceType, true)) }}
             </button>
           </div>
         </el-form-item>

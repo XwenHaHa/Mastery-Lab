@@ -1,4 +1,4 @@
-"""课程业务逻辑（P1.1 建，P1.2 扩展章节/知识点管理与学习状态）。
+﻿"""课程业务逻辑（P1.1 建，P1.2 扩展章节/知识点管理与学习状态）。
 
 状态约定：
 - 上传解析后先落成 status='draft' 的课程（用户可以在预览页反复修改、调序、增删）；
@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import logging
+from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -43,8 +45,8 @@ from ..schemas.course import (
     ReorderRequest,
     StatusCounts,
 )
-from . import learning, mastery, material_library
-from .materials import SavedMaterial
+from . import learning, mastery, material_library, source_document
+from .materials import MaterialError, SavedMaterial, delete_material_files
 from .md_parser import ParsedMaterial, _summarize
 
 logger = logging.getLogger(__name__)
@@ -250,56 +252,156 @@ def _get_point(session: Session, point_id: int, course_id: int | None = None) ->
     return point
 
 
-def create_draft(session: Session, saved: SavedMaterial, parsed: ParsedMaterial) -> CourseDetail:
-    course = Course(
-        title=_clip(parsed.title, 200) or "未命名课程",
-        description=_clip(parsed.description, 2000),
-        source_type=saved.source_type,
-        source_name=saved.display_name,
-        source_file=saved.relative_path,
-        source_sha256=saved.sha256,
-        source_bytes=saved.size_bytes,
-        status="draft",
-        parse_meta=json.dumps(
-            {"warnings": parsed.warnings, "stats": parsed.stats},
-            ensure_ascii=False,
-        ),
-    )
-    course.icon = ""
-    course.last_studied_at = None
+def _remove_point_sources(session: Session, course: Course, point_ids: list[int]) -> None:
+    """Read/modify source metadata only while holding the database write lock.
 
-    for chapter_index, parsed_chapter in enumerate(parsed.chapters):
-        chapter = Chapter(
-            title=_clip(parsed_chapter.title, 200) or f"第 {chapter_index + 1} 章",
-            description=_clip(parsed_chapter.description, 2000),
-            sort_order=chapter_index,
-            code_count=parsed_chapter.code_count,
-        )
-        for point_index, parsed_point in enumerate(parsed_chapter.points):
-            content = parsed_point.text
-            chapter.knowledge_points.append(
-                KnowledgePoint(
-                    title=_clip(parsed_point.title, 200) or f"知识点 {point_index + 1}",
-                    description=_clip(_summarize(content.split("\n")), 2000),
-                    content=content,
-                    sort_order=point_index,
-                    code_count=parsed_point.code_count,
-                    learning_status=learning.STATUS_NOT_STARTED,
-                )
+    SQLite ignores SELECT FOR UPDATE. A no-op UPDATE starts/joins the write
+    transaction before refreshing the cached JSON, so another connection's
+    committed removals cannot be overwritten. The lock, mapping update and row
+    deletion share the caller's commit/rollback; no process-local lock is used.
+    """
+    if not point_ids:
+        return
+    table = Course.__table__
+    with session.no_autoflush:
+        session.execute(
+            table.update().where(table.c.id == course.id).values(
+                parse_meta=table.c.parse_meta, updated_at=table.c.updated_at,
             )
-        course.chapters.append(chapter)
+        )
+        session.refresh(course, attribute_names=["parse_meta"])
+    if source_document.source_snapshot(course) is not None:
+        source_document.remove_point_sources(course, point_ids)
 
-    session.add(course)
-    session.commit()
-    session.refresh(course)
-    logger.info(
-        "教材解析完成：course=%s title=%s chapters=%s points=%s",
-        course.id,
-        course.title,
-        len(course.chapters),
-        len(_all_points(course)),
+
+def _persist_source(
+    session: Session, course: Course, saved: SavedMaterial, parsed: ParsedMaterial,
+    created_files: list[Path], created_dirs: list[Path],
+) -> None:
+    """Bind source blocks/images to flushed IDs in the import's single transaction."""
+    source = deepcopy(parsed.source_document)
+    if source is None:
+        if parsed.assets:
+            raise MaterialError("教材素材缺少来源文档，无法完成导入", status_code=422, code=1015)
+        return
+    source["source_name"] = saved.display_name
+    source["source_type"] = saved.source_type
+    source["source_sha256"] = saved.sha256
+    original_points = [point for chapter in parsed.chapters for point in chapter.points]
+    persisted_points = _all_points(course)
+    source["point_sources"] = {
+        str(point.id): list(original.source_block_ids)
+        for point, original in zip(persisted_points, original_points, strict=True)
+    }
+    material_ids: dict[str, int] = {}
+    for asset in parsed.assets:
+        key = asset["key"]
+        if key in material_ids:
+            raise MaterialError("教材素材标识重复，无法完成导入", status_code=422, code=1015)
+        material = material_library.stage_asset(
+            session, course_id=course.id, data=asset["data"], filename=asset["filename"],
+            caption=asset.get("caption", ""),
+            source_ref={
+                "document_id": source["document_id"], "source_type": saved.source_type,
+                "image_key": key, "locations": asset.get("locations", []),
+            },
+            created_files=created_files, created_dirs=created_dirs,
+        )
+        material_ids[key] = material.id
+
+    # Children first: nested table/cell references propagate to enclosing blocks.
+    for block in reversed(list(source_document.walk_blocks(source["blocks"]))):
+        refs: list[int] = []
+        for run in block["content"].get("runs", []):
+            key = run.get("image_key")
+            if key:
+                if key not in material_ids:
+                    raise MaterialError("教材图片缺少对应素材，无法完成导入", status_code=422, code=1015)
+                run["material_id"] = material_ids[key]
+                refs.append(material_ids[key])
+        for cell in block["content"].get("cells", []):
+            for child in cell["blocks"]:
+                refs.extend(child["material_refs"])
+        block["material_refs"] = list(dict.fromkeys(refs))
+
+    projected = source_document.project_document(source, parsed.assets, parsed.title)
+    projected_points = [point for chapter in projected.chapters for point in chapter.points]
+    for point, original, projection in zip(persisted_points, original_points, projected_points, strict=True):
+        if original.source_block_ids != projection.source_block_ids:
+            raise MaterialError("教材来源映射不一致，无法完成导入", status_code=422, code=1015)
+        point.content = projection.text
+        point.description = _clip(_summarize(projection.text.split("\n")), 2000)
+        point.code_count = projection.code_count
+    course.parse_meta = json.dumps(
+        {"warnings": projected.warnings, "stats": projected.stats, "source_document": source},
+        ensure_ascii=False,
     )
-    return _reload(session, course)
+
+
+def create_draft(session: Session, saved: SavedMaterial, parsed: ParsedMaterial) -> CourseDetail:
+    created_files: list[Path] = []
+    created_dirs: list[Path] = []
+    try:
+        course = Course(
+            title=_clip(parsed.title, 200) or "未命名课程",
+            description=_clip(parsed.description, 2000),
+            source_type=saved.source_type,
+            source_name=saved.display_name,
+            source_file=saved.relative_path,
+            source_sha256=saved.sha256,
+            source_bytes=saved.size_bytes,
+            status="draft",
+            icon="",
+            parse_meta=json.dumps({"warnings": parsed.warnings, "stats": parsed.stats}, ensure_ascii=False),
+        )
+        for chapter_index, parsed_chapter in enumerate(parsed.chapters):
+            chapter = Chapter(
+                title=_clip(parsed_chapter.title, 200) or f"第 {chapter_index + 1} 章",
+                description=_clip(parsed_chapter.description, 2000),
+                sort_order=chapter_index,
+                code_count=parsed_chapter.code_count,
+            )
+            for point_index, parsed_point in enumerate(parsed_chapter.points):
+                content = parsed_point.text
+                chapter.knowledge_points.append(
+                    KnowledgePoint(
+                        title=_clip(parsed_point.title, 200) or f"知识点 {point_index + 1}",
+                        description=_clip(_summarize(content.split("\n")), 2000),
+                        content=content,
+                        sort_order=point_index,
+                        code_count=parsed_point.code_count,
+                        learning_status=learning.STATUS_NOT_STARTED,
+                    )
+                )
+            course.chapters.append(chapter)
+        session.add(course)
+        session.flush()  # IDs for course, points and source mappings; not a commit.
+        _persist_source(session, course, saved, parsed, created_files, created_dirs)
+        session.flush()
+        # Validate/render before committing. No fallible post-commit DB reload
+        # that could cause a successful import's source to be deleted as a failure.
+        detail = to_detail(course)
+        session.commit()
+    except BaseException:
+        try:
+            session.rollback()
+        finally:
+            material_library.discard_staged_assets(created_files, created_dirs)
+            delete_material_files(saved.relative_path)
+        raise
+    logger.info("教材解析完成：course=%s chapters=%s points=%s", detail.id, detail.chapter_count, detail.knowledge_point_count)
+    return detail
+
+
+def get_source_document(
+    session: Session, course_id: int, *, point_id: int | None = None, offset: int = 0, limit: int = 100,
+) -> dict:
+    if offset < 0 or not 1 <= limit <= 200:
+        raise ValidationError("来源分页参数无效，limit 必须在 1 到 200 之间")
+    course = get_course(session, course_id)
+    if point_id is not None:
+        _get_point(session, point_id, course_id)  # Check ownership even for legacy/no-source courses.
+    return source_document.preview_source(course, point_id, offset, limit)
 
 
 def update_course(session: Session, course_id: int, payload: CourseUpdate) -> CourseDetail:
@@ -395,6 +497,7 @@ def delete_chapter(session: Session, chapter_id: int, *, course_id: int | None =
     chapter = _get_chapter(session, chapter_id, course_id)
     course = chapter.course
     removed_points = len(chapter.knowledge_points)
+    _remove_point_sources(session, course, [point.id for point in chapter.knowledge_points])
     session.delete(chapter)
     session.flush()
     _renumber_chapters(course)
@@ -553,6 +656,7 @@ def delete_point(session: Session, point_id: int, *, course_id: int | None = Non
     point = _get_point(session, point_id, course_id)
     chapter = point.chapter
     course = chapter.course
+    _remove_point_sources(session, course, [point.id])
     session.delete(point)
     session.flush()
     for index, item in enumerate(sorted(chapter.knowledge_points, key=lambda row: row.sort_order)):

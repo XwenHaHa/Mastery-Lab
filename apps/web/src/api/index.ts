@@ -1,4 +1,5 @@
-import { apiBase, ApiError, request } from './client'
+﻿import { apiBase, ApiError, request } from './client'
+import { sourceDocumentQuery } from '@/utils/sourceDocument'
 import type {
   Chapter,
   ChapterPointOrder,
@@ -8,6 +9,8 @@ import type {
   CourseProgress,
   CourseSort,
   CourseSummary,
+  SourceDocumentPage,
+  SourceDocumentQuery,
   HealthPayload,
   KnowledgePointDetail,
   KnowledgePointSummary,
@@ -126,6 +129,8 @@ export const courseLibraryApi = {
 
 /** 教材导入流程用（P1.1 的扁平路径，后端继续保留；导入页还要用到草稿的增删改序） */
 export const courseApi = {
+  sourceDocument: (courseId: number, query: SourceDocumentQuery = {}, signal?: AbortSignal) =>
+    request<SourceDocumentPage>(`/courses/${courseId}/source-document${sourceDocumentQuery(query)}`, { signal }),
   list: () => request<CourseSummary[]>('/courses'),
   detail: (id: number) => request<CourseDetail>(`/courses/${id}`),
   update: (id: number, payload: { title?: string; description?: string }) =>
@@ -164,7 +169,7 @@ export const materialApi = {
     form.append('caption', caption)
     return request<MaterialAsset>(`/courses/${courseId}/materials`, { method: 'POST', body: form })
   },
-  get: (courseId: number, materialId: number) => request<MaterialAsset>(`/courses/${courseId}/materials/${materialId}`),
+  get: (courseId: number, materialId: number, signal?: AbortSignal) => request<MaterialAsset>(`/courses/${courseId}/materials/${materialId}`, { signal }),
   remove: (courseId: number, materialId: number) => request<null>(`/courses/${courseId}/materials/${materialId}`, { method: 'DELETE' }),
 }
 

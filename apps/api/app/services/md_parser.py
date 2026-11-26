@@ -31,6 +31,8 @@ class ParsedSection:
     content: list[str] = field(default_factory=list)
     code_blocks: list[CodeBlock] = field(default_factory=list)
 
+    source_block_ids: list[str] = field(default_factory=list)
+
     @property
     def text(self) -> str:
         return "\n".join(self.content).strip()
@@ -59,6 +61,8 @@ class ParsedMaterial:
     chapters: list[ParsedChapter]
     warnings: list[str]
     stats: dict[str, int]
+    source_document: dict | None = None
+    assets: list[dict] = field(default_factory=list)
 
 
 def _strip_inline(text: str) -> str:

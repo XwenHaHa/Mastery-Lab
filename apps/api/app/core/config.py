@@ -52,6 +52,14 @@ class Settings(BaseSettings):
     classroom_history_chars: int = Field(default=14000, ge=1000)
     # 单份教材文件上限（字节），超出直接拒绝，不把超大文件读进内存
     max_material_bytes: int = 20 * 1024 * 1024
+    # DOCX package / structural resource limits, before loading XML and images.
+    docx_max_entries: int = Field(default=2048, ge=1)
+    docx_max_uncompressed_bytes: int = Field(default=80 * 1024 * 1024, ge=1)
+    docx_max_entry_bytes: int = Field(default=20 * 1024 * 1024, ge=1)
+    docx_max_compression_ratio: int = Field(default=200, ge=1)
+    docx_max_xml_nodes: int = Field(default=250000, ge=1)
+    docx_max_source_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
+    docx_max_blocks: int = Field(default=20000, ge=1)
     # 单份图片/音频/视频素材上限（字节）
     max_asset_bytes: int = 50 * 1024 * 1024
     # P1.6 教学流程版本：1=旧六阶段，2=通用八阶段（默认）。只影响新会话。

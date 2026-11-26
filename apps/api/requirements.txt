@@ -14,3 +14,7 @@ pypdf==5.1.0
 # Fernet fallback for API key encryption on non-Windows platforms.
 # On Windows the system DPAPI is used first, so this is a safety net.
 cryptography==44.0.0
+
+# P2.1 DOCX parsing; validate OOXML before loading the document.
+python-docx==1.2.0
+lxml==6.0.2

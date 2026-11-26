@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -6,6 +6,7 @@ import { Delete, Document, Edit, Reading, Search, UploadFilled } from '@element-
 
 import { courseLibraryApi } from '@/api'
 import { ApiError } from '@/api/client'
+import { sourceTypeLabel } from '@/utils/sourceTypes'
 import type { CourseSort, CourseSummary } from '@/api/types'
 import { useCourseStore } from '@/stores/courses'
 import { formatBytes, formatDateTime, formatRelative, countOf, STATUS_LABELS, STATUS_ORDER } from '@/utils/learning'
@@ -26,7 +27,7 @@ const editOpen = ref(false)
 const saving = ref(false)
 const form = ref({ title: '', description: '', icon: '' })
 
-const defaultBadge = computed(() => (editing.value?.sourceType === 'pdf' ? 'PDF' : 'MD'))
+const defaultBadge = computed(() => (sourceTypeLabel(editing.value?.sourceType, true)))
 
 onMounted(() => void store.load())
 
@@ -48,7 +49,7 @@ const statusLine = computed(() =>
 )
 
 function typeLabel(course: CourseSummary): string {
-  return course.sourceType === 'pdf' ? 'PDF' : 'MD'
+  return sourceTypeLabel(course.sourceType, true)
 }
 
 function openDetail(course: CourseSummary): void {
@@ -125,7 +126,7 @@ async function removeCourse(course: CourseSummary): Promise<void> {
     <div v-if="!store.loading && store.count === 0 && !store.keyword" class="ml-empty">
       <h3>还没有课程</h3>
       <p>
-        导入一份 Markdown 或文本型 PDF 教材，系统会解析出章节与知识点。你可以先调整结构，
+        导入一份 Markdown、文本型 PDF 或 DOCX 教材，系统会解析出章节与知识点。你可以先调整结构，
         确认后再正式创建课程。
       </p>
       <el-button type="primary" :icon="UploadFilled" @click="router.push({ name: 'course-import' })">
@@ -169,7 +170,7 @@ async function removeCourse(course: CourseSummary): Promise<void> {
                 {{ course.sourceName }}
               </span>
               <span class="dot">·</span>
-              <span>{{ course.sourceType === 'pdf' ? 'PDF' : 'Markdown' }} {{ formatBytes(course.sourceBytes) }}</span>
+              <span>{{ sourceTypeLabel(course.sourceType) }} {{ formatBytes(course.sourceBytes) }}</span>
               <span class="dot">·</span>
               <span>{{ course.chapterCount }} 章 / {{ course.knowledgePointCount }} 知识点</span>
               <span class="dot">·</span>
@@ -228,7 +229,7 @@ async function removeCourse(course: CourseSummary): Promise<void> {
               {{ choice || defaultBadge }}
             </button>
           </div>
-          <p class="field-note">留空则按教材类型显示 MD / PDF 徽标。</p>
+          <p class="field-note">留空则按教材类型显示 MD / PDF / DOCX 徽标。</p>
         </el-form-item>
       </el-form>
 
@@ -236,7 +237,7 @@ async function removeCourse(course: CourseSummary): Promise<void> {
         <p class="source-title">原始教材</p>
         <dl>
           <div><dt>文件名</dt><dd>{{ editing.sourceName }}</dd></div>
-          <div><dt>类型 / 大小</dt><dd>{{ editing.sourceType === 'pdf' ? 'PDF' : 'Markdown' }} · {{ formatBytes(editing.sourceBytes) }}</dd></div>
+          <div><dt>类型 / 大小</dt><dd>{{ sourceTypeLabel(editing.sourceType) }} · {{ formatBytes(editing.sourceBytes) }}</dd></div>
           <div><dt>章节 / 知识点</dt><dd>{{ editing.chapterCount }} 章 · {{ editing.knowledgePointCount }} 个知识点</dd></div>
           <div><dt>创建 / 更新</dt><dd>{{ formatDateTime(editing.createdAt) }} / {{ formatDateTime(editing.updatedAt) }}</dd></div>
         </dl>

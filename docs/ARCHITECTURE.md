@@ -1,4 +1,4 @@
-# Mastery Lab 架构（P0 至 P1.7 实际实现）
+# Mastery Lab 架构（P0 至 P2.1 实际实现）
 
 本文档描述**已经写进代码**的结构，不写理想化设计。未实现的部分统一在文末列出并说明原因。
 
@@ -29,7 +29,7 @@
 | 依赖 | `app/api/deps.py` | 每请求一个 SQLAlchemy Session | — |
 | 服务 | `app/services/` | 业务规则：名称唯一、默认唯一、密钥加解密、调用上游、课程/章节/知识点增删改与排序、学习状态与归属校验 | 不构造 HTTP 响应 |
 | 学习规则 | `app/services/learning.py` | 四态状态、历史别名归一、进度权重与公式（唯一事实来源） | 不访问数据库、不关心 HTTP |
-| 教材处理 | `app/services/{materials,md_parser,pdf_parser}.py` | 文件落盘与校验、Markdown/PDF 解析成 章节→知识点 | 不写数据库、不返回 HTTP |
+| 教材处理 | `app/services/{materials,md_parser,pdf_parser,docx_package,docx_parser,source_document}.py` | 文件落盘与校验、Markdown/PDF/DOCX 解析成章节→知识点；DOCX 保留结构与来源快照 | 不写数据库、不返回 HTTP |
 | Schema | `app/schemas/` | 请求/响应模型与字段校验，对外 camelCase | 不访问数据库 |
 | ORM | `app/db/models.py` | 表结构 | 不含业务逻辑 |
 | 基础设施 | `app/core/` | 配置、统一响应/异常、密钥加密 | — |
@@ -49,7 +49,7 @@
 
 ### 字段命名
 
-Python 内部 snake_case，对外一律 camelCase：`app/schemas/base.py` 提供
+Python 内部 snake_case，API 外层使用 camelCase；版本化来源块保留 snake_case（见 P2.1 节）：`app/schemas/base.py` 提供
 `CamelModel` / `CamelOutModel`（`alias_generator=to_camel`、`populate_by_name=True`、输出模型带 `from_attributes=True`）。
 `/api/v1/health` 手写 dict，也直接使用 camelCase，保持全局一致。
 
@@ -119,7 +119,7 @@ model_configs.api_key_hint  = "****"（新写入；读取旧记录时也不展�
 
 | 能力 | 状态 | 原因 |
 | --- | --- | --- |
-| 教材导入 / 解析 | **已实现（P1.1）** | Markdown 按标题层级确定性解析；PDF 依赖文本层，扫描件明确拒绝、不做 OCR |
+| 教材导入 / 解析 | **已实现（P1.1 + P2.1）** | Markdown 标题解析、文本层 PDF、DOCX 结构与来源解析；扫描 PDF 仍明确拒绝、不做 OCR |
 | 课程管理与学习状态 | **已实现（P1.2）** | 课程/章节/知识点的增删改序、四态学习状态与加权进度，见本文第 9 节 |
 | 教学对话与流式输出 | 已实现（P1.3） | 教材上下文、主动讲解、POST SSE、停止与历史恢复；完整状态机属于 P1.4 |
 | 掌握度（mastery_level） | **已实现（P1.6-F）** | 0–5 级只由教学证据推导；单轮独立通过最高 4 级，跨轮/跨会话两次独立通过并巩固才到 5 级，见 `docs/P16_GENERAL_TEACHING_DESIGN.md` |
@@ -132,7 +132,7 @@ model_configs.api_key_hint  = "****"（新写入；读取旧记录时也不展�
 | 前端按需引入 Element Plus | 全量引入 | 当前 `index-*.js` 约 1.09 MB（gzip 359 KB），本地应用可接受；后续可加 `unplugin-vue-components` 拆包 |
 | 单进程部署（后端托管前端产物） | 未实现 | 用两个进程，安装包形态留到后续阶段 |
 
-## 8. P1.1 教材导入管线
+## 8. 教材导入管线（P1.1 起，P2.1 增量扩展）
 
 ### 8.1 请求路径
 
@@ -140,15 +140,16 @@ model_configs.api_key_hint  = "****"（新写入；读取旧记录时也不展�
 浏览器（拖拽/选择文件，XHR 上传进度）
    └─ POST /api/v1/courses/upload (multipart)
         ├─ services/materials.save_material()
-        │    ├─ 扩展名白名单（.md/.markdown/.txt/.pdf）
+        │    ├─ 扩展名白名单（.md/.markdown/.txt/.pdf/.docx）
         │    ├─ 流式写入 + 20 MB 上限 + sha256 + 空文件拦截
         │    ├─ PDF 校验 %PDF 魔数；文本校验 UTF-8 / GB18030
-        │    └─ 落盘 data/courses/<uuid12>/<原文件名>
+        │    └─ 落盘 data/courses/<uuid12>/source.<扩展名>（原名仅用于展示）
         ├─ services/materials.parse_material()
         │    ├─ Markdown → md_parser.parse_markdown()
-        │    └─ PDF → pdf_parser.parse_pdf()（无文本层抛 PdfNoTextError → HTTP 422）
+        │    ├─ PDF → pdf_parser.parse_pdf()（无文本层抛 PdfNoTextError → HTTP 422）
+        │    └─ DOCX → docx_package 校验 + docx_parser.parse_docx()（安全/解析错误 → HTTP 422）
         └─ services/course_service.create_draft()
-             └─ 写入 courses + chapters + knowledge_points（status=draft）
+             └─ 单事务写入课程/章节/知识点（draft），以及 DOCX 图片素材、来源快照与映射
 ```
 
 ### 8.2 草稿 → 正式课程
@@ -343,3 +344,30 @@ SQLite: learning_activities / learning_breakpoints / mastery_history /
 - 课程素材地址由后端生成且带 course_id，前端再校验格式和归属。模型只收到文件名/说明，并没有获取原始图像、音频或视频。
 - 删除采用暂存文件 + 数据库提交 + 清理；普通失败可回滚，但不能保证断电/杀进程时跨 SQLite 和文件系统原子性。素材最高 ID 保存于既有 app_settings，防止删后历史引用串到新文件。
 - 统一学习档案与掌握历史复用 P1.5/P1.6，未添加按学科分叉的状态机，也未添加 Runner/Monaco/终端。
+
+## P2.1 DOCX 来源解析（2026-11-26）
+
+本轮是教材格式扩展，不是代码执行沙箱。P2 阶段编号以 `plan/P2 教材格式扩展与知识解析增强.md` 为准；前文旧路线图中编辑器/沙箱属于后续独立工作，未因本次导入扩展实现。
+
+### 请求与数据流
+
+`.docx` 上传 → 原文件按服务端 UUID 保存 → 工作线程执行包校验/OOXML 有序解析 → 生成统一 ParsedMaterial → 课程/章节/知识点 flush → 内嵌图片通过现有 Material 白名单存储并分配 ID → 替换 `material://ID`、保存来源快照及知识点映射 → 一次数据库提交。
+
+- `docx_package.py`：ZIP 不做 extractall；校验路径、内部关系与文档类型，限制压缩比/解压字节/条目数；禁用 DTD、实体和网络解析；增量计数 XML 节点。
+- `docx_parser.py`：按 OOXML 顺序提取段落/表格；继承段落/字符样式；保留标题路径、列表定义、表格合并位置、行内图与超链接。依赖 python-docx 的 OOXML 命名支持与 lxml 安全解析器；不运行 Office。
+- `source_document.py`：转换为现有知识点文本，并提供来源查询和教学来源注释。表格教学文本使用行/列/跨度标注逐格展开，保留代码中的 `|`、下划线和换行；来源预览才渲染真实表格网格。图片使用已验证的本课程素材引用；不做视觉识别。
+- 课程导入不调用会逐张 commit 的上传入口；素材 bytes helper 参与外部事务。普通文件/数据库失败会回滚记录并清理本次创建的文件。**文件系统与 SQLite 不是跨系统原子事务，进程被强杀/断电时仍可能留有孤立文件**。
+- 统一 `teaching_prompt.build_context_block` 使用用户当前知识点正文，加来源位置/未完整解析提示。没有 DOCX 专用教学引擎，没有将来源快照覆盖用户编辑。无来源映射的手工知识点不附加教材来源。
+- 删除点/章节先用数据库 no-op UPDATE 取得 SQLite 写锁，再刷新 `parse_meta` 后移除映射，避免旧 Session JSON 覆盖已提交的清理；映射修改与实体删除在同一事务，不使用进程内锁代替数据库并发控制。
+
+### 来源接口与安全渲染
+
+`GET /api/v1/courses/{course_id}/source-document?pointId=...&offset=0&limit=100`，limit 1..200；跨课程知识点返回 404，旧课程返回 `available=false`。
+
+外层使用 camelCase；嵌套来源块保持版本化 snake_case。预览采用 Vue 文本/元素节点，不注入 DOCX HTML。图片必须通过课程素材详情接口解析并校验服务端课程级 URL；外部图片不请求；链接只允许 HTTP(S)/mailto。
+
+### 边界
+
+不还原 Word 分页、浮动坐标、复杂排版；不做 OCR。页眉/页脚/脚注/批注不计入正文；复杂编号提供保留定义和警告；公式仅保留可见文本；复杂图表/SmartArt/对象明确标注不完整。扫描图只保存图片，不声称提取了图片内的文字。
+
+配置默认值：20 MiB 教材、2048 ZIP 条目、80 MiB 总解压、20 MiB 单条目、200 倍压缩比、250000 XML 节点、32 MiB 来源结构展开预算、20000 内容块/表格总展开格数、32 层结构嵌套（列表预览最多九级）；超限拒绝，不静默截断。

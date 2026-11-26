@@ -1,4 +1,4 @@
-"""Course-owned media storage; never trust client paths, MIME or material IDs.
+﻿"""Course-owned media storage; never trust client paths, MIME or material IDs.
 
 Deletion stages files alongside the originals before a single DB commit. Ordinary
 I/O/DB failures restore the files and roll back the rows. Historical activity JSON
@@ -171,6 +171,90 @@ def absolute_path(relative_path: str, *, course_id: int) -> Path:
     return path
 
 
+def _asset_metadata(filename: str, caption: str, claimed: str = "") -> tuple:
+    """Shared upload/import validation; never trust extension, caption or MIME."""
+    display_name = _safe_name(filename)
+    suffix = Path(display_name).suffix.lower()
+    config = ALLOWED.get(suffix)
+    if config is None:
+        raise MaterialError("不支持的素材类型；支持 PNG/JPEG/GIF/WebP、MP3/WAV/OGG/M4A、MP4/WebM", status_code=415, code=2004)
+    kind, mime_type, validator = config
+    claimed = (claimed or "").split(";", 1)[0].strip().lower()
+    if claimed not in {"", "application/octet-stream", mime_type} | MIME_ALIASES.get(mime_type, set()):
+        raise MaterialError("声明的 MIME 类型与文件扩展名不匹配", status_code=415, code=2010)
+    if not isinstance(caption, str) or len(caption) > 2000:
+        raise MaterialError("素材说明不能超过 2000 字", status_code=422, code=2011)
+    return display_name, suffix, kind, mime_type, validator
+
+
+def _validate_asset_content(first: bytes, size: int, suffix: str, validator: Callable[[bytes], bool]) -> None:
+    if size == 0:
+        raise MaterialError("素材文件为空（0 字节）", status_code=400, code=2006)
+    if size > settings.max_asset_bytes:
+        raise MaterialError(f"素材超过 {settings.max_asset_bytes // (1024 * 1024)} MB 上限", status_code=413, code=2005)
+    valid = validator(first)
+    if suffix in (".wav", ".webp"):
+        valid = valid and int.from_bytes(first[4:8], "little") + 8 <= size
+    if suffix in (".mp4", ".m4a"):
+        valid = valid and int.from_bytes(first[:4], "big") <= size
+    if not valid:
+        raise MaterialError("文件内容与扩展名不匹配，已拒绝保存", status_code=400, code=2007)
+
+
+def stage_asset(
+    db: Session, *, course_id: int, data: bytes, filename: str,
+    caption: str = "", source_ref: dict | None = None,
+    created_files: list[Path], created_dirs: list[Path],
+) -> Material:
+    """Write a validated asset WITHOUT committing/rolling back the caller's DB.
+
+    The caller must commit the entire import once, or roll back its DB and call
+    discard_staged_assets. Register a file immediately after exclusive creation
+    (before writing), so even a partial disk write is operation-owned cleanup.
+    """
+    _require_course_id(course_id)
+    if db.get(Course, course_id) is None:
+        raise MaterialError("课程不存在", status_code=404, code=2003)
+    display_name, suffix, kind, mime_type, validator = _asset_metadata(filename, caption)
+    _validate_asset_content(data[:HEADER_BYTES], len(data), suffix, validator)
+    serialized_ref = json.dumps(source_ref or {}, ensure_ascii=False)
+    folder = _course_folder(course_id)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        if not folder.is_dir():
+            raise MaterialError("素材目录不可用", status_code=400, code=2001)
+    else:
+        created_dirs.append(folder)
+    target = _checked_path(folder / f"{uuid.uuid4().hex}{suffix}")
+    with target.open("xb") as handle:
+        created_files.append(target)
+        handle.write(data)
+    material = Material(
+        id=_material_id_high_water(db, allocate=True), course_id=course_id,
+        file_name=display_name, relative_path=target.relative_to(settings.data_dir.resolve()).as_posix(),
+        kind=kind, mime_type=mime_type, size_bytes=len(data),
+        sha256=hashlib.sha256(data).hexdigest(), caption=caption, source_ref=serialized_ref,
+    )
+    db.add(material)
+    return material
+
+
+def discard_staged_assets(created_files: list[Path], created_dirs: list[Path]) -> None:
+    """Best-effort compensation, never recursively delete a course directory."""
+    for path in reversed(created_files):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.error("导入回滚时素材清理失败，请检查本地文件权限")
+    for folder in reversed(created_dirs):
+        try:
+            folder.rmdir()  # Refuses to remove unrelated files, even in this folder.
+        except OSError:
+            pass
+
+
 async def save_asset(db: Session, *, course_id: int, upload: UploadFile, caption: str = "") -> Material:
     target: Path | None = None
     committed = False
@@ -179,17 +263,9 @@ async def save_asset(db: Session, *, course_id: int, upload: UploadFile, caption
         _require_course_id(course_id)
         if db.get(Course, course_id) is None:
             raise MaterialError("课程不存在", status_code=404, code=2003)
-        display_name = _safe_name(upload.filename or "")
-        suffix = Path(display_name).suffix.lower()
-        config = ALLOWED.get(suffix)
-        if config is None:
-            raise MaterialError("不支持的素材类型；支持 PNG/JPEG/GIF/WebP、MP3/WAV/OGG/M4A、MP4/WebM", status_code=415, code=2004)
-        kind, mime_type, validator = config
-        claimed = (upload.content_type or "").split(";", 1)[0].strip().lower()
-        if claimed not in {"", "application/octet-stream", mime_type} | MIME_ALIASES.get(mime_type, set()):
-            raise MaterialError("声明的 MIME 类型与文件扩展名不匹配", status_code=415, code=2010)
-        if len(caption or "") > 2000:
-            raise MaterialError("素材说明不能超过 2000 字", status_code=422, code=2011)
+        display_name, suffix, kind, mime_type, validator = _asset_metadata(
+            upload.filename or "", caption or "", upload.content_type or "",
+        )
         folder = _course_folder(course_id)
         folder.mkdir(parents=True, exist_ok=True)
         target = _checked_path(folder / f"{uuid.uuid4().hex}{suffix}")
@@ -205,15 +281,7 @@ async def save_asset(db: Session, *, course_id: int, upload: UploadFile, caption
                     raise MaterialError(f"素材超过 {settings.max_asset_bytes // (1024 * 1024)} MB 上限", status_code=413, code=2005)
                 digest.update(chunk)
                 handle.write(chunk)
-        if size == 0:
-            raise MaterialError("素材文件为空（0 字节）", status_code=400, code=2006)
-        valid = validator(first)
-        if suffix in (".wav", ".webp"):
-            valid = valid and int.from_bytes(first[4:8], "little") + 8 <= size
-        if suffix in (".mp4", ".m4a"):
-            valid = valid and int.from_bytes(first[:4], "big") <= size
-        if not valid:
-            raise MaterialError("文件内容与扩展名不匹配，已拒绝保存", status_code=400, code=2007)
+        _validate_asset_content(first, size, suffix, validator)
         material = Material(
             id=_material_id_high_water(db, allocate=True),
             course_id=course_id, file_name=display_name,
