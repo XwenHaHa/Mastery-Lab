@@ -1,4 +1,4 @@
-﻿import { safeMaterialUrl } from './materials'
+import { safeMaterialUrl } from './materials'
 import type { MaterialAsset, SourceBlock, SourceContent, SourceDocumentQuery, SourceLocation, SourceTableCell } from '@/api/types'
 
 /** Links never become image sources. Only explicit, non-obfuscated safe protocols. */
@@ -34,6 +34,7 @@ export function collectSourceMaterialIds(blocks: readonly SourceBlock[]): number
 }
 
 export function sourceLocationLabel(location: SourceLocation): string {
+  if (location.slide_number !== undefined) return `幻灯片 ${location.slide_number}`
   const parts = [location.part]
   if (location.table_index !== undefined) parts.push(`表格 ${location.table_index}`)
   if (location.row !== undefined) parts.push(`行 ${location.row}`)

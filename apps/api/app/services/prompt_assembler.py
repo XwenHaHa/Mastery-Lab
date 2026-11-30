@@ -190,7 +190,19 @@ def activity_block(progress, stage: str, profile: subject_profiles.SubjectProfil
     if db is not None and course_id:
         from . import material_library
 
-        assets = material_library.list_assets(db, course_id)[:20]
+        assets = material_library.list_assets(db, course_id)
+        # Prefer assets cited by this lesson's own source slide before applying the
+        # bounded prompt allowlist; never let recent unrelated uploads hide them.
+        from ..db.models import Course as CourseModel, LearningSession
+        from .source_document import source_snapshot
+        session_row = db.get(LearningSession, progress.session_id)
+        current_point_id = session_row.knowledge_point_id if session_row else None
+        source = source_snapshot(db.get(CourseModel, course_id))
+        point_block_ids = set(source.get('point_sources', {}).get(str(current_point_id), [])) if source and current_point_id else set()
+        source_asset_ids = {material_id for block in source.get('blocks', []) if block.get('id') in point_block_ids
+                            for material_id in block.get('material_refs', [])} if source else set()
+        assets.sort(key=lambda asset: (asset.id not in source_asset_ids, -asset.id))
+        assets = assets[:20]
         if assets:
             lines.append("[当前课程素材] 只能使用下列 materialId，禁止外部 URL：")
             for asset in assets:

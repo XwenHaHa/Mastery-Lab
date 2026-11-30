@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -322,7 +322,7 @@ function resetUpload(): void {
       <div>
         <h2 class="ml-page-title">导入教材</h2>
         <p class="ml-page-desc">
-          支持 Markdown、带文本层的 PDF 与 DOCX。文件只保存在本机 data/courses 下，解析在本地完成，
+          支持 Markdown、带文本层的 PDF、DOCX 与 PPTX。文件只保存在本机 data/courses 下，解析在本地完成，
           生成的结构需要你确认后才会成为正式课程。
         </p>
       </div>
@@ -344,9 +344,9 @@ function resetUpload(): void {
       >
         <el-icon :size="26" class="dropzone-icon"><UploadFilled /></el-icon>
         <p class="dropzone-title">{{ uploading ? '正在上传…' : '把教材拖到这里，或点击选择文件' }}</p>
-        <p class="dropzone-hint">Markdown（.md / .markdown / .txt）· PDF（.pdf）· DOCX（.docx）· 单个文件最大 20 MB</p>
+        <p class="dropzone-hint">Markdown（.md / .markdown / .txt）· PDF（.pdf）· DOCX（.docx）· PPTX（.pptx）· 单个文件最大 20 MB</p>
         <p v-if="fileMeta" class="dropzone-file">{{ fileMeta }}</p>
-        <input ref="fileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx" hidden @change="onFileChange" />
+        <input ref="fileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.pptx" hidden @change="onFileChange" />
       </div>
 
       <div v-if="uploading" class="upload-progress">
@@ -461,7 +461,7 @@ function resetUpload(): void {
         </button>
       </div>
 
-      <SourceDocumentPreview v-if="detail.sourceType === 'docx'" :course-id="detail.id" />
+      <SourceDocumentPreview v-if="['docx', 'pptx'].includes(detail.sourceType)" :course-id="detail.id" />
 
       <footer class="preview-foot">
         <p class="foot-note">确认后会创建课程记录，并把每个知识点的学习状态初始化为「未学习」。</p>

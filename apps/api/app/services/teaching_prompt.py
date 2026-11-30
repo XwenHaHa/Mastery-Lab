@@ -37,7 +37,18 @@ def build_context_block(
 ) -> str:
     """把「课程 → 章节 → 知识点 → 教材原文」压成一段可复用的上下文。"""
     limit = context_chars or settings.classroom_context_chars
-    content, truncated = _clip(point.content, limit)
+    content = (point.content or '').strip()
+    truncated = False
+    if getattr(course, 'source_type', '') == 'pptx' and '[演讲者备注]' in content:
+        body, notes = content.rsplit('[演讲者备注]', 1)
+        note_budget = min(len(notes.strip()), max(400, limit // 4))
+        body_budget = max(0, limit - note_budget - len('[演讲者备注]\n'))
+        body, body_cut = _clip(body.strip(), body_budget)
+        notes, notes_cut = _clip(notes.strip(), note_budget)
+        content = body + '\n[演讲者备注]\n' + notes
+        truncated = body_cut or notes_cut
+    else:
+        content, truncated = _clip(content, limit)
     lines = [
         "[课程上下文]",
         f"课程：{(course.title or '')[:200]}",

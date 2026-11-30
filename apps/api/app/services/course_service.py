@@ -1,4 +1,4 @@
-﻿"""课程业务逻辑（P1.1 建，P1.2 扩展章节/知识点管理与学习状态）。
+"""课程业务逻辑（P1.1 建，P1.2 扩展章节/知识点管理与学习状态）。
 
 状态约定：
 - 上传解析后先落成 status='draft' 的课程（用户可以在预览页反复修改、调序、增删）；
@@ -312,12 +312,14 @@ def _persist_source(
     # Children first: nested table/cell references propagate to enclosing blocks.
     for block in reversed(list(source_document.walk_blocks(source["blocks"]))):
         refs: list[int] = []
-        for run in block["content"].get("runs", []):
-            key = run.get("image_key")
+        image_refs = list(block["content"].get("images", []))
+        image_refs.extend(block["content"].get("runs", []))
+        for image in image_refs:
+            key = image.get("image_key")
             if key:
                 if key not in material_ids:
                     raise MaterialError("教材图片缺少对应素材，无法完成导入", status_code=422, code=1015)
-                run["material_id"] = material_ids[key]
+                image["material_id"] = material_ids[key]
                 refs.append(material_ids[key])
         for cell in block["content"].get("cells", []):
             for child in cell["blocks"]:

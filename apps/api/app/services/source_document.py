@@ -1,4 +1,4 @@
-﻿"""Source-document projection and querying, independent of the teaching engine."""
+"""Source-document projection and querying, independent of the teaching engine."""
 from __future__ import annotations
 
 import json
@@ -55,7 +55,57 @@ def block_text(block: dict) -> str:
     return text
 
 
+def _project_pptx(source: dict, assets: list[dict], fallback_title: str) -> ParsedMaterial:
+    blocks = source['blocks']
+    title = next((b['content'].get('title') for b in blocks if b['content'].get('title')), fallback_title)
+    chapter = ParsedChapter(title or fallback_title, '', [])
+    meaningful = False
+    character_count = 0
+    table_count = 0
+    for block in blocks:
+        content = block['content']
+        number = int(content['slide_number'])
+        heading = content.get('title') or f'第 {number} 张幻灯片'
+        meaningful = meaningful or bool(content.get('title', '').strip())
+        lines = [f'幻灯片 {number}', f'标题：{heading}']
+        for item in content.get('text_blocks', []):
+            text = item.get('text', '').strip()
+            if text and item.get('role') != 'title':
+                lines.extend(['', f"{'正文' if item.get('role') == 'text' else '文本'}：{text}"])
+                meaningful = True
+        for table_index, table in enumerate(content.get('tables', []), 1):
+            table_count += 1
+            lines.extend(['', f"[表格 {table_index}：{table['rows']} 行 × {table['columns']} 列]"])
+            for cell in table.get('cells', []):
+                value = cell.get('text', '')
+                lines.append(f"[行 {cell['row'] + 1}，列 {cell['column'] + 1}；跨 {cell.get('row_span', 1)} 行 × {cell.get('col_span', 1)} 列] {value}")
+                meaningful = meaningful or bool(value.strip())
+        for image in content.get('images', []):
+            label = markdown_text(image.get('alt_text') or image.get('name') or '教材图片')
+            if image.get('material_id'):
+                lines.extend(['', f"![{label}](material://{image['material_id']})", f'[幻灯片 {number}；图片素材未进行图像识别]'])
+            else:
+                lines.extend(['', f'[图片：{label}；未进行图像识别]'])
+            meaningful = True
+        notes = content.get('speaker_notes', '').strip()
+        if notes:
+            lines.extend(['', '[演讲者备注]', notes])
+            meaningful = True
+        character_count += sum(map(len, lines))
+        chapter.points.append(ParsedSection(heading, 2, content=lines, source_block_ids=[block['id']]))
+    if not meaningful:
+        from .pptx_package import PptxParseError
+        raise PptxParseError('PPTX 没有可解析的文本、表格内容、备注或图片，未生成课程')
+    chapter.description = next((b['content'].get('title', '') for b in blocks if b['content'].get('title')), '')[:120]
+    return ParsedMaterial(title or fallback_title, chapter.description, [chapter], source['warnings'],
+                          {'chapters': 1, 'knowledgePoints': len(chapter.points), 'codeBlocks': 0,
+                           'characters': character_count, 'sourceBlocks': len(blocks), 'images': len(assets),
+                           'tables': table_count}, source, assets)
+
+
 def project_document(source: dict, assets: list[dict], fallback_title: str) -> ParsedMaterial:
+    if source.get('parser_version') == 'pptx-v1':
+        return _project_pptx(source, assets, fallback_title)
     blocks = source['blocks']
     title = next((b['content']['text'] for b in blocks if b['metadata'].get('is_title') and b['content'].get('text')), fallback_title)
     chapters: list[ParsedChapter] = []
@@ -116,8 +166,9 @@ def source_context(course, point) -> str:
     if not ids:
         return ''
     locations = [b['source_location'] for b in source['blocks'] if b['id'] in ids]
-    references = [f"{loc['part']}：段落 {loc['paragraph_index']}" if 'paragraph_index' in loc
-                  else f"{loc['part']}：表格 {loc.get('table_index', '?')}" for loc in locations[:20]]
+    references = [f"幻灯片 {loc['slide_number']}" if 'slide_number' in loc else
+                  (f"{loc['part']}：段落 {loc['paragraph_index']}" if 'paragraph_index' in loc
+                   else f"{loc['part']}：表格 {loc.get('table_index', '?')}") for loc in locations[:20]]
     return ('\n[教材来源] ' + source['source_name'] + '\n' + '；'.join(references)
             + '\n来源快照供追溯；当前教学以用户当前知识点正文为准。图片仅有引用与描述，未进行图像识别，不可声称看到了图片细节。'
             + ('\n文档有未完全解析的内容，不能将其作为已读取事实。' if source['warnings'] else ''))
@@ -135,6 +186,3 @@ def preview_source(course, point_id: int | None, offset: int, limit: int) -> dic
     return {'available': True, 'documentId': source['document_id'], 'sourceName': source['source_name'],
             'sourceType': source['source_type'], 'total': len(blocks), 'offset': offset, 'limit': limit,
             'blocks': deepcopy(blocks[offset:offset + limit]), 'warnings': source['warnings']}
-
-
-

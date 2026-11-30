@@ -226,6 +226,7 @@ def main():
     parser.add_argument('--self-test', action='store_true', help='Test failure cleanup of a real owned descendant, leaving an unrelated process alive')
     parser.add_argument('--output-dir', type=Path, help='New/empty evidence directory; defaults to a new TEMP/mastery-p21-ui-* directory')
     parser.add_argument('--timeout', type=float, default=300, help='Browser script timeout in seconds')
+    parser.add_argument('--qa-script', type=Path, default=Path('docs/qa/p21_docx_ui.py'), help='QA script run against the isolated services')
     parser.add_argument('--startup-timeout', type=float, default=90)
     args = parser.parse_args()
     if args.self_test:
@@ -260,7 +261,10 @@ def main():
             wait_ready(f'{api}/api/v1/health', api_process, args.startup_timeout)
             wait_ready(web, vite_process, args.startup_timeout)
             wait_ready(f'{web}/api/v1/health', vite_process, args.startup_timeout)
-            qa = processes.start('browser', [python, root / 'docs/qa/p21_docx_ui.py'], root, env)
+            qa_script = (root / args.qa_script).resolve()
+            if root not in qa_script.parents or not qa_script.is_file():
+                raise RuntimeError('QA script must exist inside the repository root')
+            qa = processes.start('browser', [python, qa_script], root, env)
             result['helperPids'].append(qa.pid)
             result['browserExitCode'] = qa.wait(timeout=args.timeout)
             qa_result = json.loads((output / 'result.json').read_text(encoding='utf-8'))
@@ -290,6 +294,3 @@ if __name__ == '__main__':
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     raise SystemExit(child_main() if sys.argv[1:2] == ['--_child'] else main())
-
-
-

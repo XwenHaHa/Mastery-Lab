@@ -1,4 +1,4 @@
-﻿"""教材文件存储与解析调度（P1.1）。
+"""教材文件存储与解析调度（P1.1）。
 
 安全约束：
 - 文件名只取 basename，过滤控制字符，长度截断；绝不使用客户端路径拼接；
@@ -29,6 +29,7 @@ SUPPORTED_SUFFIXES = {
     ".txt": "markdown",
     ".pdf": "pdf",
     ".docx": "docx",
+    ".pptx": "pptx",
 }
 MAX_NAME_LEN = 120
 CHUNK = 1024 * 1024
@@ -93,7 +94,7 @@ async def save_material(upload: UploadFile) -> SavedMaterial:
         source_type = SUPPORTED_SUFFIXES.get(suffix)
         if source_type is None:
             raise MaterialError(
-                "不支持的文件类型，目前支持 Markdown（.md/.markdown/.txt）、PDF（.pdf）与 Word（.docx）",
+                "不支持的文件类型，目前支持 Markdown（.md/.markdown/.txt）、PDF（.pdf）、Word（.docx）与 PowerPoint（.pptx）",
                 status_code=415, code=1008,
             )
         buffer = io.BytesIO()
@@ -107,12 +108,18 @@ async def save_material(upload: UploadFile) -> SavedMaterial:
         data = buffer.getvalue()
         if not data:
             raise MaterialError("文件是空的（0 字节），请选择有内容的教材", code=1010)
+        if source_type == "pptx":
+            declared_mime = (upload.content_type or "").split(";", 1)[0].strip().lower()
+            allowed_mimes = {"application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/zip", "application/octet-stream"}
+            if declared_mime and declared_mime not in allowed_mimes:
+                raise MaterialError("PPTX 文件 MIME 类型与扩展名不匹配", code=1015)
         if source_type == "pdf":
             if not data.lstrip().startswith(b"%PDF"):
                 raise MaterialError("文件扩展名是 .pdf，但内容不是有效的 PDF", code=1011)
-        elif source_type == "docx":
+        elif source_type in {"docx", "pptx"}:
             if not data.startswith(b"PK\x03\x04"):
-                raise MaterialError("文件扩展名是 .docx，但内容不是有效的 DOCX", code=1015)
+                label = "DOCX" if source_type == "docx" else "PPTX"
+                raise MaterialError(f"文件扩展名与内容不匹配，不是有效的 {label}", code=1015)
         else:
             try:
                 data.decode("utf-8")
@@ -179,6 +186,14 @@ def parse_material(saved: SavedMaterial) -> ParsedMaterial:
             return parse_docx(saved.absolute_path, fallback_title)
         except DocxParseError as exc:
             raise MaterialError(str(exc), status_code=422, code=1015) from exc
+    if saved.source_type == "pptx":
+        from .pptx_package import PptxParseError
+        from .pptx_parser import parse_pptx
+
+        try:
+            return parse_pptx(saved.absolute_path, fallback_title)
+        except PptxParseError as exc:
+            raise MaterialError(str(exc), status_code=422, code=1016) from exc
     text = read_material_text(saved.absolute_path)
     if not text.strip():
         raise MaterialError("教材内容为空，没有可解析的正文", status_code=400, code=1014)

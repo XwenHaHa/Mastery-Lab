@@ -1,0 +1,48 @@
+{
+  "status": "passed",
+  "checks": [
+    "真实 PPTX 页面上传并生成草稿",
+    "图片通过课程素材接口展示，表格保持网格，备注单独折叠",
+    "侧边幻灯片导航切换并保持备注与页码归属",
+    "普通三页 PPTX 页面数/顺序正确",
+    "不同文本框和空白页可按页查看",
+    "预览后用户确认创建课程，服务端状态 active",
+    "空白页/emoji 与不支持图表保留页码並显示解析警告",
+    "损坏 PPTX 返回明确 422"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    {
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "location": {
+        "url": "http://127.0.0.1:53287/favicon.ico",
+        "line": 0,
+        "column": 0,
+        "lineNumber": 0,
+        "columnNumber": 0
+      }
+    }
+  ],
+  "externalImages": [],
+  "cleanupErrors": [],
+  "screenshots": [
+    "01-complex-slide-one.png",
+    "02-complex-slide-two.png",
+    "03-ordinary-empty-slide.png",
+    "04-boundary-warnings.png"
+  ],
+  "image": {
+    "src": "http://127.0.0.1:53287/api/v1/courses/1/materials/1/content",
+    "width": 240,
+    "height": 120,
+    "httpStatus": 200,
+    "contentType": "image/png"
+  },
+  "expectedFailures": [
+    {
+      "url": "http://127.0.0.1:53287/favicon.ico",
+      "status": 404,
+      "kind": "pre-existing Vite favicon outside P2.2 scope"
+    }
+  ]
+}

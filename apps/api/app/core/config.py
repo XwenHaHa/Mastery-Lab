@@ -1,4 +1,4 @@
-"""应用配置：环境变量 > .env > 代码默认值。"""
+﻿"""应用配置：环境变量 > .env > 代码默认值。"""
 
 from __future__ import annotations
 
@@ -60,6 +60,13 @@ class Settings(BaseSettings):
     docx_max_xml_nodes: int = Field(default=250000, ge=1)
     docx_max_source_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
     docx_max_blocks: int = Field(default=20000, ge=1)
+    # PPTX package limits; intentionally no looser than DOCX defaults.
+    pptx_max_entries: int = Field(default=2048, ge=1)
+    pptx_max_uncompressed_bytes: int = Field(default=80 * 1024 * 1024, ge=1)
+    pptx_max_entry_bytes: int = Field(default=20 * 1024 * 1024, ge=1)
+    pptx_max_compression_ratio: int = Field(default=200, ge=1)
+    pptx_max_xml_nodes: int = Field(default=250000, ge=1)
+    pptx_max_blocks: int = Field(default=20000, ge=1)
     # 单份图片/音频/视频素材上限（字节）
     max_asset_bytes: int = 50 * 1024 * 1024
     # P1.6 教学流程版本：1=旧六阶段，2=通用八阶段（默认）。只影响新会话。

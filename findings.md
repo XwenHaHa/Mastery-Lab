@@ -32,3 +32,12 @@
 # 2026-11-18 P0 复核发现
 
 已修复旧密钥跨地址复用、短密钥尾码、草稿探测覆盖已保存结果、Windows 静默加密降级、重复 Path/PATH 启动错误和仅凭 PID/端口停止进程的问题。日常库状态与隔离库结果分列在 `docs/qa/p0-final-runtime.json`。
+
+
+## P2.2 PPTX 关键发现（2026-11-30）
+
+- 仅检查 `<img>` 可见不代表图片数据可解码；首次浏览器截图发现坏 PNG。最终 QA 同时校验素材 HTTP 200、MIME、`img.decode()` 和 `naturalWidth/Height`，测试 fixture 自身由 Pillow 验证。
+- 图片提示必须使用裸 `material://<id>`，页码和未视觉识别声明置于链接外，符合 P1.7 协议。素材 prompt allowlist 先优先当前知识点来源页，再限制至 20 项。
+- 长 PPTX 内容按正文/备注分配预算，防止裁掉备注标签后残留未标来源的备注。
+- 图片提取、备注读取、表格解析均不构成 AI 视觉理解或真实模型验收。P2.2 未调用模型。
+- schema 9 可承载 PPTX source blocks/material refs，无需 migration；SQLite/FS 断电级原子性仍是既有架构限制。

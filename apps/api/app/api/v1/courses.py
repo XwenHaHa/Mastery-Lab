@@ -1,4 +1,4 @@
-﻿"""课程、章节、知识点与学习状态接口（P1.1 建，P1.2 补齐管理能力）。
+"""课程、章节、知识点与学习状态接口（P1.1 建，P1.2 补齐管理能力）。
 
 路径分两类，指向同一批服务函数：
 
@@ -66,7 +66,7 @@ def list_courses(
     summary="上传教材并解析为课程草稿（需要用户确认才创建正式课程）",
 )
 async def upload_material(
-    file: UploadFile = File(..., description="Markdown(.md/.markdown/.txt)、PDF(.pdf) 或 Word(.docx)"),
+    file: UploadFile = File(..., description="Markdown(.md/.markdown/.txt)、PDF(.pdf)、Word(.docx) 或 PowerPoint(.pptx)"),
     session: Session = Depends(db_session),
 ) -> ApiResponse:
     try:

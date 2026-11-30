@@ -1,4 +1,4 @@
-# Mastery Lab 架构（P0 至 P2.1 实际实现）
+# Mastery Lab 架构（P0 至 P2.2 实际实现）
 
 本文档描述**已经写进代码**的结构，不写理想化设计。未实现的部分统一在文末列出并说明原因。
 
@@ -29,7 +29,7 @@
 | 依赖 | `app/api/deps.py` | 每请求一个 SQLAlchemy Session | — |
 | 服务 | `app/services/` | 业务规则：名称唯一、默认唯一、密钥加解密、调用上游、课程/章节/知识点增删改与排序、学习状态与归属校验 | 不构造 HTTP 响应 |
 | 学习规则 | `app/services/learning.py` | 四态状态、历史别名归一、进度权重与公式（唯一事实来源） | 不访问数据库、不关心 HTTP |
-| 教材处理 | `app/services/{materials,md_parser,pdf_parser,docx_package,docx_parser,source_document}.py` | 文件落盘与校验、Markdown/PDF/DOCX 解析成章节→知识点；DOCX 保留结构与来源快照 | 不写数据库、不返回 HTTP |
+| 教材处理 | `app/services/{materials,md_parser,pdf_parser,docx_package,docx_parser,pptx_package,pptx_parser,source_document}.py` | 文件落盘与校验、Markdown/PDF/DOCX/PPTX 解析成章节→知识点；DOCX/PPTX 保留结构与来源快照 | 不写数据库、不返回 HTTP |
 | Schema | `app/schemas/` | 请求/响应模型与字段校验，对外 camelCase | 不访问数据库 |
 | ORM | `app/db/models.py` | 表结构 | 不含业务逻辑 |
 | 基础设施 | `app/core/` | 配置、统一响应/异常、密钥加密 | — |
@@ -119,7 +119,7 @@ model_configs.api_key_hint  = "****"（新写入；读取旧记录时也不展�
 
 | 能力 | 状态 | 原因 |
 | --- | --- | --- |
-| 教材导入 / 解析 | **已实现（P1.1 + P2.1）** | Markdown 标题解析、文本层 PDF、DOCX 结构与来源解析；扫描 PDF 仍明确拒绝、不做 OCR |
+| 教材导入 / 解析 | **已实现（P1.1 + P2.1 + P2.2）** | Markdown 标题解析、文本层 PDF、DOCX 结构与来源解析；扫描 PDF 仍明确拒绝、不做 OCR |
 | 课程管理与学习状态 | **已实现（P1.2）** | 课程/章节/知识点的增删改序、四态学习状态与加权进度，见本文第 9 节 |
 | 教学对话与流式输出 | 已实现（P1.3） | 教材上下文、主动讲解、POST SSE、停止与历史恢复；完整状态机属于 P1.4 |
 | 掌握度（mastery_level） | **已实现（P1.6-F）** | 0–5 级只由教学证据推导；单轮独立通过最高 4 级，跨轮/跨会话两次独立通过并巩固才到 5 级，见 `docs/P16_GENERAL_TEACHING_DESIGN.md` |
@@ -140,16 +140,17 @@ model_configs.api_key_hint  = "****"（新写入；读取旧记录时也不展�
 浏览器（拖拽/选择文件，XHR 上传进度）
    └─ POST /api/v1/courses/upload (multipart)
         ├─ services/materials.save_material()
-        │    ├─ 扩展名白名单（.md/.markdown/.txt/.pdf/.docx）
+        │    ├─ 扩展名白名单（.md/.markdown/.txt/.pdf/.docx/.pptx）
         │    ├─ 流式写入 + 20 MB 上限 + sha256 + 空文件拦截
         │    ├─ PDF 校验 %PDF 魔数；文本校验 UTF-8 / GB18030
         │    └─ 落盘 data/courses/<uuid12>/source.<扩展名>（原名仅用于展示）
         ├─ services/materials.parse_material()
         │    ├─ Markdown → md_parser.parse_markdown()
         │    ├─ PDF → pdf_parser.parse_pdf()（无文本层抛 PdfNoTextError → HTTP 422）
-        │    └─ DOCX → docx_package 校验 + docx_parser.parse_docx()（安全/解析错误 → HTTP 422）
+        │    ├─ DOCX → docx_package 校验 + docx_parser.parse_docx()（安全/解析错误 → HTTP 422）
+        └─ PPTX → pptx_package 校验 + pptx_parser.parse_pptx()（OOXML/资源预算校验）
         └─ services/course_service.create_draft()
-             └─ 单事务写入课程/章节/知识点（draft），以及 DOCX 图片素材、来源快照与映射
+             └─ 单事务写入课程/章节/知识点（draft），以及 DOCX/PPTX 图片素材、来源快照与逐页映射
 ```
 
 ### 8.2 草稿 → 正式课程
@@ -371,3 +372,10 @@ SQLite: learning_activities / learning_breakpoints / mastery_history /
 不还原 Word 分页、浮动坐标、复杂排版；不做 OCR。页眉/页脚/脚注/批注不计入正文；复杂编号提供保留定义和警告；公式仅保留可见文本；复杂图表/SmartArt/对象明确标注不完整。扫描图只保存图片，不声称提取了图片内的文字。
 
 配置默认值：20 MiB 教材、2048 ZIP 条目、80 MiB 总解压、20 MiB 单条目、200 倍压缩比、250000 XML 节点、32 MiB 来源结构展开预算、20000 内容块/表格总展开格数、32 层结构嵌套（列表预览最多九级）；超限拒绝，不静默截断。
+
+
+## P2.2 PPTX 解析管线（2026-11-30）
+
+`.pptx` 上传 → 扩展名/MIME/ZIP signature/20 MiB 上传上限校验 → 服务端 UUID 原件保存 → `pptx_package` 在不落地解压文件的情况下按独立预算读取 OOXML、拒绝路径逃逸/重复 part/DTD/宏 → 按 presentation 的 slide relationship 顺序解析 shape tree → 每页形成一个来源块与知识点 → 图片按内容哈希去重并暂存 Material → 保存行列/合并信息、EMUs、notes 和页码映射 → 同一 SQLite 事务确认课程草稿。
+
+前端复用 `SourceDocumentPreview`，PPTX 专用组件按页导航并以浏览器原生图片元素读取受课程权限校验的素材内容 URL；表格以网格呈现，备注单独折叠。只展示 OOXML 解析结果，不声称原版式还原。教学上下文读取当前点内容、素材 ID 白名单与来源页码；图片提示明确“未进行图像识别”。所有限制、回归证据及已知边界见 `P22_DELIVERY_REPORT.md`。无数据库 schema 变更或新增运行依赖。

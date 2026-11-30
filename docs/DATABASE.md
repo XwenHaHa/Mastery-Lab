@@ -1,4 +1,4 @@
-# Mastery Lab 数据库（P0 至 P2.1 实际结构）
+# Mastery Lab 数据库（P0 至 P2.2 实际结构）
 
 - 引擎：SQLite 3（Python 内置 `sqlite3` 驱动）
 - 文件：`data/mastery_lab.db`（可用 `MASTERY_LAB_DATABASE_URL` 覆盖）
@@ -67,7 +67,7 @@ CREATE UNIQUE INDEX ix_model_configs_name ON model_configs (name);
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | INTEGER PK | |
-| `title` | VARCHAR(200) | 课程名（默认取教材首个 H1 / PDF 标题 / DOCX 标题） |
+| `title` | VARCHAR(200) | 课程名（默认取教材首个 H1 / PDF 标题 / DOCX 或 PPTX 标题） |
 | `description` | TEXT | 课程简介（默认取首段正文） |
 | `source_type` | VARCHAR(16) | `markdown` / `pdf` / `docx` |
 | `source_name` | VARCHAR(255) | 原始文件名（仅展示） |
@@ -75,8 +75,8 @@ CREATE UNIQUE INDEX ix_model_configs_name ON model_configs (name);
 | `source_sha256` | VARCHAR(64) | 原文哈希，可用于去重与排查 |
 | `source_bytes` | INTEGER | 文件大小 |
 | `status` | VARCHAR(16) | `draft`（导入预览中）/ `active`（正式课程），带索引 |
-| `parse_meta` | TEXT | JSON：warnings/stats；DOCX 额外保存版本化 `source_document`，详见 P2.1 节 |
-| `icon` | VARCHAR(16) | P1.2 新增：单字符图标（用户可选），空串表示按来源类型显示 MD/PDF/DOCX 徽标 |
+| `parse_meta` | TEXT | JSON：warnings/stats；DOCX/PPTX 额外保存版本化 `source_document`，详见 P2.1/P2.2 节 |
+| `icon` | VARCHAR(16) | P1.2 新增：单字符图标（用户可选），空串表示按来源类型显示 MD/PDF/DOCX/PPTX 徽标 |
 | `last_studied_at` | DATETIME | P1.2 新增：最近一次学习时间（UTC，naive 存库），没学过为 NULL |
 | `created_at` / `updated_at` | DATETIME | UTC |
 
@@ -397,3 +397,10 @@ P1.6 只做增量：新增列全部带默认值，新表由 `create_all()` 创�
 - 原始 DOCX 保存于 `source_file` 指向的 `courses/<uuid>/source.docx`，hash 不因知识点改名、重排或正文编辑变化。
 - 来源快照不可通过编辑接口改写；知识点 ID 映射在重排/改名后保持。删除点/章移除映射；新建点没有伪造来源。课程整体删除复用已有文件暂存/数据库回滚补偿。
 - 分页来源接口避免默认课程详情返回完整块树；仅在显式打开来源预览时加载。
+
+
+## P2.2 PPTX 来源快照（2026-11-30；不变更表结构）
+
+PPTX 继续使用 `courses.source_type='pptx'`、`source_file/source_sha256/source_bytes` 和 `parse_meta.source_document`，未新增列、表或迁移，schema 仍为 9。快照 `parser_version='pptx-v1'`，每个 slide 是一个 `content_type='slide'` block；`content` 包含 slide_number/title/text_blocks/EMU 位置/paragraph levels/tables/cells/images/speaker_notes/warnings，`source_location` 保存 OOXML part、原始 slide id 和页码。`point_sources` 把每个知识点映射回单页 block。
+
+图片 bytes 存入现有 `materials` 表/文件系统，`source_ref` 记录 document_id、内容哈希 image_key 和可复用的幻灯片位置。相同图片跨页共享一个课程素材记录，多个位置仍保留在来源快照中。图片含义不写入数据库或模型结论；表格内容投影仍逐单元格标记坐标与合并跨度。

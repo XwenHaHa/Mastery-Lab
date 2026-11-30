@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { test, after } from 'node:test'
@@ -239,6 +239,7 @@ test('mounted preview resets pagination on point/course changes and clears stale
     '@/utils/sourceDocument': await helper('sourceDocument'),
     '@/utils/sourcePreviewLoader': await helper('sourcePreviewLoader'),
     './SourceDocumentBlocks.vue': { default: defineComponent({ props: ['blocks'], setup: props => () => h('snapshot', {}, props.blocks.map(b => b.id).join(' ')) }) },
+    './PptxSlidePreview.vue': { default: defineComponent({ props: ['block'], setup: props => () => h('pptx-slide', {}, props.block?.id ?? '') }) },
   }
   const js = ts.transpileModule(compiled.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const exports = {}

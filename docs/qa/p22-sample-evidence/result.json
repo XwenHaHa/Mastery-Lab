@@ -1,0 +1,19 @@
+{
+  "status": "passed",
+  "checks": [
+    "7 页/7 个知识点解析，课程标题为 Python 函数",
+    "完整函数示例、调用与 return 内容可预览",
+    "输入/返回值表格保留行列并正确预览",
+    "原创折扣流程图素材成功加载并由浏览器解码；讲者备注保留单问题引导",
+    "点击确认后课程状态持久化为 active"
+  ],
+  "pageErrors": [],
+  "screenshots": [
+    "sample-slide-six.png"
+  ],
+  "cleanupErrors": [],
+  "image": {
+    "width": 900,
+    "height": 250
+  }
+}

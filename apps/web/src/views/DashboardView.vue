@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight, Notebook, Refresh } from '@element-plus/icons-vue'
@@ -77,7 +77,7 @@ const stats = computed(() => [
 ])
 
 const workflow = [
-  { step: '01', title: '导入教材', desc: 'Markdown / PDF / DOCX 教材进入本地库，原文不改写', stage: 'P1.1 · 已完成' },
+  { step: '01', title: '导入教材', desc: 'Markdown / PDF / DOCX / PPTX 教材进入本地库，原文不改写', stage: 'P1.1 · 已完成' },
   { step: '02', title: '拆解知识点', desc: '按章节生成学习目录，可自行维护与标记学习状态', stage: 'P1.2 · 已完成' },
   { step: '03', title: '讲解与演示', desc: '老师先讲清概念，再给出最小可运行案例', stage: 'P1.3 · 已完成' },
   { step: '04', title: '教学陪练', desc: '两个小步带着用户完成，提示逐步减少', stage: 'P1.4 · 已完成' },
@@ -91,7 +91,7 @@ const milestones = computed(() => [
   { title: '本地数据库', detail: 'SQLite + SQLAlchemy，数据落在 data/', done: system.health?.database.ok === true },
   { title: '模型配置', detail: '多配置管理、密钥加密、真实连接测试', done: models.count > 0 },
   { title: '启动脚本', detail: 'scripts/ 下的一键启动、停止与端口检查', done: true },
-  { title: '教材导入与解析', detail: 'Markdown / PDF / DOCX 解析、结构预览、课程创建（含 P2.1 DOCX）', done: true },
+  { title: '教材导入与解析', detail: 'Markdown / PDF / DOCX 解析、结构预览、课程创建（含 P2.1 DOCX、P2.2 PPTX）', done: true },
   { title: '课程与知识点管理', detail: '目录维护、学习状态、加权进度（P1.2）', done: true },
   { title: 'AI 教学对话', detail: '主动讲解、真实流式输出、会话恢复（P1.3）', done: true },
   { title: '教学状态机', detail: '讲解 → 演示 → 检查 → 陪练 → 独立验证（P1.4）', done: true },

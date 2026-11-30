@@ -1,4 +1,4 @@
-﻿/** 与后端 camelCase 响应一一对应的类型定义。 */
+/** 与后端 camelCase 响应一一对应的类型定义。 */
 
 export interface HealthPayload {
   status: 'ok' | 'degraded'
@@ -115,11 +115,12 @@ export interface Chapter {
 }
 
 /** P2.1: envelope fields are camelCase; immutable source blocks retain snake_case. */
-export type CourseSourceType = 'markdown' | 'pdf' | 'docx'
+export type CourseSourceType = 'markdown' | 'pdf' | 'docx' | 'pptx'
 
 export interface SourceLocation {
   readonly part: string
   readonly paragraph_index?: number
+  readonly slide_number?: number
   readonly table_index?: number
   readonly row?: number
   readonly column?: number
@@ -146,12 +147,52 @@ export interface SourceTableCell {
   readonly blocks: readonly SourceBlock[]
 }
 
+export interface PptxTextBlock {
+  readonly order_index: number
+  readonly role: 'title' | 'text' | string
+  readonly name: string
+  readonly text: string
+  readonly paragraphs: readonly string[]
+  readonly position_emu: { readonly x: number; readonly y: number; readonly cx: number; readonly cy: number } | null
+}
+
+export interface PptxImageReference {
+  readonly image_key: string
+  readonly material_id?: number
+  readonly name: string
+  readonly alt_text: string
+  readonly position_emu: { readonly x: number; readonly y: number; readonly cx: number; readonly cy: number } | null
+}
+
+export interface PptxTableCell {
+  readonly row: number
+  readonly column: number
+  readonly row_span: number
+  readonly col_span: number
+  readonly h_merge?: boolean
+  readonly v_merge?: boolean
+  readonly text: string
+}
+
+export interface PptxTable {
+  readonly rows: number
+  readonly columns: number
+  readonly cells: readonly PptxTableCell[]
+  readonly position_emu: { readonly x: number; readonly y: number; readonly cx: number; readonly cy: number } | null
+}
+
 export interface SourceContent {
   readonly text?: string
   readonly runs?: readonly SourceRun[]
   readonly rows?: number
   readonly columns?: number
   readonly cells?: readonly SourceTableCell[]
+  readonly slide_number?: number
+  readonly title?: string
+  readonly text_blocks?: readonly PptxTextBlock[]
+  readonly tables?: readonly PptxTable[]
+  readonly images?: readonly PptxImageReference[]
+  readonly speaker_notes?: string
 }
 
 export interface SourceListMetadata {

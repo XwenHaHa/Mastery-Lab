@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -126,7 +126,7 @@ async function removeCourse(course: CourseSummary): Promise<void> {
     <div v-if="!store.loading && store.count === 0 && !store.keyword" class="ml-empty">
       <h3>还没有课程</h3>
       <p>
-        导入一份 Markdown、文本型 PDF 或 DOCX 教材，系统会解析出章节与知识点。你可以先调整结构，
+        导入一份 Markdown、文本型 PDF、DOCX 或 PPTX 教材，系统会解析出章节与知识点。你可以先调整结构，
         确认后再正式创建课程。
       </p>
       <el-button type="primary" :icon="UploadFilled" @click="router.push({ name: 'course-import' })">
@@ -229,7 +229,7 @@ async function removeCourse(course: CourseSummary): Promise<void> {
               {{ choice || defaultBadge }}
             </button>
           </div>
-          <p class="field-note">留空则按教材类型显示 MD / PDF / DOCX 徽标。</p>
+          <p class="field-note">留空则按教材类型显示 MD / PDF / DOCX / PPTX 徽标。</p>
         </el-form-item>
       </el-form>
 
