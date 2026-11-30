@@ -34,6 +34,7 @@ export function collectSourceMaterialIds(blocks: readonly SourceBlock[]): number
 }
 
 export function sourceLocationLabel(location: SourceLocation): string {
+  if (location.page_number !== undefined) return `PDF page ${location.page_number} (quality: ${String(location.quality ?? 'unrated')})`
   if (location.slide_number !== undefined) return `幻灯片 ${location.slide_number}`
   const parts = [location.part]
   if (location.table_index !== undefined) parts.push(`表格 ${location.table_index}`)

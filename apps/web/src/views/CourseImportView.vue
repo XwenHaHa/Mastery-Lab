@@ -461,7 +461,7 @@ function resetUpload(): void {
         </button>
       </div>
 
-      <SourceDocumentPreview v-if="['docx', 'pptx'].includes(detail.sourceType)" :course-id="detail.id" />
+      <SourceDocumentPreview v-if="['docx', 'pptx', 'pdf'].includes(detail.sourceType)" :course-id="detail.id" />
 
       <footer class="preview-foot">
         <p class="foot-note">确认后会创建课程记录，并把每个知识点的学习状态初始化为「未学习」。</p>

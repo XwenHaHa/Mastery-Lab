@@ -5,7 +5,7 @@ import json
 import re
 from copy import deepcopy
 
-from .md_parser import ParsedChapter, ParsedMaterial, ParsedSection
+from .md_parser import CodeBlock, ParsedChapter, ParsedMaterial, ParsedSection
 
 
 def walk_blocks(blocks):
@@ -103,7 +103,29 @@ def _project_pptx(source: dict, assets: list[dict], fallback_title: str) -> Pars
                            'tables': table_count}, source, assets)
 
 
+def _project_pdf(source: dict, fallback_title: str) -> ParsedMaterial:
+    structure = source.get('projection_structure')
+    if not structure:
+        from .docx_package import DocxParseError
+        raise DocxParseError('PDF source projection structure is missing')
+    chapters = []
+    for chapter_data in structure:
+        points = []
+        for point_data in chapter_data['points']:
+            code_blocks = [CodeBlock(language=item['language'], lines=item['lines']) for item in point_data.get('code_blocks', [])]
+            points.append(ParsedSection(point_data['title'], point_data['level'], content=list(point_data['content']),
+                                        code_blocks=code_blocks, source_block_ids=list(point_data['source_block_ids'])))
+        chapters.append(ParsedChapter(chapter_data['title'], chapter_data['description'], points))
+    return ParsedMaterial(source.get('title') or fallback_title, '', chapters, source.get('warnings', []),
+                          {'chapters': len(chapters), 'knowledgePoints': sum(len(chapter.points) for chapter in chapters),
+                           'codeBlocks': sum(chapter.code_count for chapter in chapters),
+                           'characters': sum(len(point.text) for chapter in chapters for point in chapter.points),
+                           'pages': len(source.get('pages', [])), 'sourceBlocks': len(source['blocks'])}, source, [])
+
+
 def project_document(source: dict, assets: list[dict], fallback_title: str) -> ParsedMaterial:
+    if source.get('parser_version') == 'pdf-v2':
+        return _project_pdf(source, fallback_title)
     if source.get('parser_version') == 'pptx-v1':
         return _project_pptx(source, assets, fallback_title)
     blocks = source['blocks']
@@ -166,12 +188,20 @@ def source_context(course, point) -> str:
     if not ids:
         return ''
     locations = [b['source_location'] for b in source['blocks'] if b['id'] in ids]
-    references = [f"幻灯片 {loc['slide_number']}" if 'slide_number' in loc else
-                  (f"{loc['part']}：段落 {loc['paragraph_index']}" if 'paragraph_index' in loc
-                   else f"{loc['part']}：表格 {loc.get('table_index', '?')}") for loc in locations[:20]]
+    references = []
+    for location in locations[:20]:
+        if 'page_number' in location:
+            references.append(f"PDF page {location['page_number']} ({location.get('quality', 'unknown')})")
+        elif 'slide_number' in location:
+            references.append(f"\u5e7b\u706f\u7247 {location['slide_number']}")
+        elif 'paragraph_index' in location:
+            references.append(f"{location['part']} paragraph {location['paragraph_index']}")
+        else:
+            references.append(f"{location.get('part', 'Source')} table {location.get('table_index', '?')}")
+    pdf_quality_warning = any(location.get('quality') not in {'normal', 'ocr'} for location in locations)
     return ('\n[教材来源] ' + source['source_name'] + '\n' + '；'.join(references)
             + '\n来源快照供追溯；当前教学以用户当前知识点正文为准。图片仅有引用与描述，未进行图像识别，不可声称看到了图片细节。'
-            + ('\n文档有未完全解析的内容，不能将其作为已读取事实。' if source['warnings'] else ''))
+            + ('\n文档有未完全解析的内容，不能将其作为已读取事实。' if source['warnings'] or pdf_quality_warning else ''))
 
 
 def preview_source(course, point_id: int | None, offset: int, limit: int) -> dict:

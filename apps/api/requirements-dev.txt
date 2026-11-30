@@ -1,3 +1,6 @@
 # P1.6 开发与测试依赖（不影响运行环境安装）。
 # 安装：apps\api\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 pytest==9.2.0
+
+reportlab==4.4.9  # PDF sample fixture generation and page-limit tests.
+pypdf==5.1.0  # Encrypted PDF fixture generation.

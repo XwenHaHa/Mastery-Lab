@@ -20,6 +20,7 @@ const error = ref('')
 const loader = createSourcePreviewLoader({ document: courseApi.sourceDocument, material: materialApi.get })
 let viewGeneration = 0
 const isPptx = computed(() => document.value?.sourceType === 'pptx')
+const isPdf = computed(() => document.value?.sourceType === 'pdf')
 const slideBlocks = computed(() => document.value?.blocks.filter(block => block.content_type === 'slide') ?? [])
 const activeSlide = computed(() => slideBlocks.value.find(block => block.id === selectedSlideId.value) ?? slideBlocks.value[0] ?? null)
 const range = computed(() => document.value?.blocks.length
@@ -66,7 +67,7 @@ onBeforeUnmount(() => { viewGeneration++; loader.dispose() })
       </div>
       <el-button size="small" :disabled="loading" @click="loadPage">刷新来源</el-button>
     </header>
-    <p class="source-limit-note">这是结构化预览，不是原始页面版式复刻；图片只作素材展示，未进行 OCR 或图像识别。</p>
+    <p class="source-limit-note">{{ isPdf ? 'PDF preview shows extracted pages and parse quality; it is not a facsimile. Verify formulas and figures against the source PDF.' : 'Structured preview only; images are displayed as assets and are not interpreted.' }}</p>
     <p v-if="loading" class="source-state" role="status">正在加载源文档…</p>
     <div v-else-if="error" class="source-error" role="alert">
       <el-alert :title="error" type="error" :closable="false" show-icon />
