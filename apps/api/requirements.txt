@@ -16,6 +16,7 @@ cryptography==44.0.0
 # P2.1 DOCX parsing; validate OOXML before loading the document.
 python-docx==1.2.0
 lxml==6.0.2
+Pillow==13.0.0
 # P2.3 PDF layout, table extraction and local CPU OCR.
 pdfplumber==0.11.11
 pypdfium2==5.15.2

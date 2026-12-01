@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from . import classroom, courses, health, learning, materials, meta, models, teaching
+from . import classroom, courses, health, learning, materials, meta, models, teaching, vision
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -14,3 +14,5 @@ api_router.include_router(courses.node_router)
 api_router.include_router(classroom.router)
 api_router.include_router(teaching.router)
 api_router.include_router(learning.router)
+
+api_router.include_router(vision.router)

@@ -1,4 +1,4 @@
-﻿import { apiBase, ApiError, request } from './client'
+import { apiBase, ApiError, request } from './client'
 import { sourceDocumentQuery } from '@/utils/sourceDocument'
 import type {
   Chapter,
@@ -32,6 +32,7 @@ import type {
   LearningReport,
   MasteryOverview,
   MaterialAsset,
+  VisionAnalysis,
   MistakeDetail,
   MistakePage,
   MistakeRecord,
@@ -172,6 +173,8 @@ export const materialApi = {
   },
   get: (courseId: number, materialId: number, signal?: AbortSignal) => request<MaterialAsset>(`/courses/${courseId}/materials/${materialId}`, { signal }),
   remove: (courseId: number, materialId: number) => request<null>(`/courses/${courseId}/materials/${materialId}`, { method: 'DELETE' }),
+  analyze: (courseId: number, materialId: number, payload: { modelConfigId: number; prompt?: string; force?: boolean }) =>
+    request<VisionAnalysis>(`/courses/${courseId}/materials/${materialId}/vision`, { method: 'POST', body: JSON.stringify(payload) }),
 }
 
 export interface UploadProgress {

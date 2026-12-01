@@ -8,7 +8,7 @@
 
 ## 1. 表结构
 
-当前 ORM 共 22 张表。第 1 节介绍配置、课程、教学状态、素材及 P2.5 新增的规范教材表；字段以 `apps/api/app/db/models.py` 为准。当前数据库 schema 版本为 **10**。升级只加表/加列或幂等回填，不删除用户课程、对话与学习记录。升级前建议备份 `data/mastery_lab.db`。
+当前 ORM 共 23 张表。第 1 节介绍配置、课程、教学状态、素材及 P2.5 新增的规范教材表；字段以 `apps/api/app/db/models.py` 为准。当前数据库 schema 版本为 **11**。升级只加表/加列或幂等回填，不删除用户课程、对话与学习记录。升级前建议备份 `data/mastery_lab.db`。
 
 ### 1.1 `model_configs` — 模型接入配置
 
@@ -197,7 +197,7 @@ data/
 
   实测：本机旧库（3 门课程 / 9 章 / 16 个知识点）升级后行数与内容不变，日志输出三行「增量迁移：表新增列」。
 - **v3 → v4（P1.3）**：只新增 `learning_sessions` / `chat_messages` 两表，由 `create_all()` 幂等补建，旧课程、进度和模型配置不重建。
-- **v9 → v10（P2.5）**：`create_all()` 幂等创建 `material_documents`、`material_nodes`、`material_node_points`，随后在单个 session transaction 中为缺少规范文档的历史课程回填节点。源快照与学习记录不重写；`ensure_unified_documents()` 按课程跳过已有文档，可重复启动。`app_settings.schema_version` 在 API lifespan 初始化成功后记录为 `10`。
+- **v9 → v10（P2.5）**：`create_all()` 幂等创建 `material_documents`、`material_nodes`、`material_node_points`，随后在单个 session transaction 中为缺少规范文档的历史课程回填节点。源快照与学习记录不重写；`ensure_unified_documents()` 按课程跳过已有文档，可重复启动。`app_settings.schema_version` 在 API lifespan 初始化成功后记录为 `11`。
 - 现阶段不允许静默修改已有列或删库；未来字段类型/名称变化必须先设计备份和可回滚迁移。
 - 引入 Alembic 的时机：下一次需要修改已有列，或需要保留真实学习进度做结构升级时。届时把 v3 结构作为
   baseline revision，并在 `scripts/start-api.ps1` 里执行 `alembic upgrade head`。
@@ -292,7 +292,7 @@ P1.5 新增 6 张表，并在 `knowledge_points` 增加 `mastery_state`、`maste
 ## 9. P1.6 通用教学结构（schema 7–9）
 
 P1.6 只做增量：新增列全部带默认值，新表由 `create_all()` 创建，旧数据不回写、不重算。
-`SCHEMA_VERSION` 在 P2.5 新增统一教材表后为 `10`；P1.6 的 schema 7–9 只作为历史版本说明。
+`SCHEMA_VERSION` 在 P3.1 新增视觉分析表后为 `11`；P1.6 的 schema 7–9 只作为历史版本说明。
 
 ### 9.1 `teaching_progress` 增量列（schema 7）
 
@@ -414,3 +414,11 @@ P1.6 只做增量：新增列全部带默认值，新表由 `create_all()` 创�
 PPTX 继续使用 `courses.source_type='pptx'`、`source_file/source_sha256/source_bytes` 和 `parse_meta.source_document`，未新增列、表或迁移，schema 仍为 9。快照 `parser_version='pptx-v1'`，每个 slide 是一个 `content_type='slide'` block；`content` 包含 slide_number/title/text_blocks/EMU 位置/paragraph levels/tables/cells/images/speaker_notes/warnings，`source_location` 保存 OOXML part、原始 slide id 和页码。`point_sources` 把每个知识点映射回单页 block。
 
 图片 bytes 存入现有 `materials` 表/文件系统，`source_ref` 记录 document_id、内容哈希 image_key 和可复用的幻灯片位置。相同图片跨页共享一个课程素材记录，多个位置仍保留在来源快照中。图片含义不写入数据库或模型结论；表格内容投影仍逐单元格标记坐标与合并跨度。
+
+## P3.1 图片理解分析
+
+`vision_analyses` 保存课程图片理解的衍生结果，不修改原始 `materials` 图片文件。每条记录关联 `material_id`、可空的 `model_config_id`、模型标识、原图 SHA-256、提示词版本、缓存键、分析提示词、状态、讲解文本、归一化区域 JSON、模型原始响应 JSON、错误信息和时间戳。缓存键由图片哈希、模型配置 ID/Base URL/名称/更新时间、提示词版本与提示词组成；失败结果保留供诊断并允许同键重试，成功结果默认命中缓存，用户可强制重新分析。
+
+课程图片 API 在读取素材前强制校验 `course_id + material_id`。删除图片时数据库级联删除其分析结果。图片访问仍由本地素材文件系统提供，视觉请求仅在用户点击分析后经后端把原图以 Data URL 发送给选定的 OpenAI 兼容 API；图片与密钥不写入日志或前端持久化。
+
+- **v10 → v11（P3.1）**：`create_all()` 幂等创建 `vision_analyses` 表；不改写已有课程、素材文件或学习记录。API lifespan 成功后把 `app_settings.schema_version` 更新为 `11`。

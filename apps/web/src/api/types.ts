@@ -1,4 +1,4 @@
-﻿/** 与后端 camelCase 响应一一对应的类型定义。 */
+/** 与后端 camelCase 响应一一对应的类型定义。 */
 
 export interface HealthPayload {
   status: 'ok' | 'degraded'
@@ -872,4 +872,25 @@ export interface LearningReport {
       progress: number
     }[]
   } | null
+}
+
+export interface VisionRegion {
+  label: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface VisionAnalysis {
+  id: number
+  materialId: number
+  modelConfigId: number | null
+  modelName: string
+  status: 'pending' | 'succeeded' | 'failed'
+  explanation: string
+  regions: VisionRegion[]
+  errorMessage: string
+  cached: boolean
+  createdAt: string
 }

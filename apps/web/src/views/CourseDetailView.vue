@@ -17,7 +17,7 @@ import {
   VideoCamera,
 } from '@element-plus/icons-vue'
 
-import { courseLibraryApi, materialApi } from '@/api'
+import { courseLibraryApi, materialApi, modelApi } from '@/api'
 import { ApiError } from '@/api/client'
 import SourceDocumentPreview from '@/components/SourceDocumentPreview.vue'
 import { sourceTypeLabel } from '@/utils/sourceTypes'
@@ -29,6 +29,8 @@ import type {
   KnowledgePointDetail,
   LearningStatus,
   MaterialAsset,
+  ModelConfig,
+  VisionAnalysis,
 } from '@/api/types'
 import {
   formatBytes,
@@ -73,6 +75,11 @@ const materialInput = ref<HTMLInputElement | null>(null)
 const materialError = ref('')
 const brokenMaterials = ref(new Set<number>())
 const materialRemoving = ref<number | null>(null)
+const visionModels = ref<ModelConfig[]>([])
+const visionModelId = ref<number | null>(null)
+const visionPrompt = ref('')
+const visionAnalysis = ref<VisionAnalysis | null>(null)
+const visionLoading = ref(false)
 let materialEpoch = 0
 let materialLoadSeq = 0
 
@@ -306,11 +313,39 @@ async function openMaterial(item: MaterialAsset): Promise<void> {
   try {
     const asset = await materialApi.get(item.courseId, item.id)
     if (epoch !== materialEpoch || asset.courseId !== courseId.value || asset.id !== item.id) return
+    if (materialPreview.value?.id !== asset.id) visionAnalysis.value = null
     materialPreview.value = asset
     materialPreviewOpen.value = true
   } catch (err) {
     if (epoch === materialEpoch) requestError(err, '素材不存在或已删除')
   }
+}
+
+async function loadVisionModels(): Promise<void> {
+  if (visionModels.value.length) return
+  try {
+    visionModels.value = await modelApi.list()
+    visionModelId.value = visionModels.value.find((model) => model.isDefault)?.id ?? visionModels.value[0]?.id ?? null
+  } catch (error) { requestError(error, '读取模型配置失败') }
+}
+
+async function analyzePreviewImage(force = false): Promise<void> {
+  const asset = materialPreview.value
+  if (!asset || asset.kind !== 'image' || visionLoading.value) return
+  await loadVisionModels()
+  if (!visionModelId.value) {
+    ElMessage.warning('请先在模型设置中添加模型配置')
+    return
+  }
+  visionLoading.value = true
+  try {
+    visionAnalysis.value = await materialApi.analyze(courseId.value, asset.id, {
+      modelConfigId: visionModelId.value,
+      prompt: visionPrompt.value,
+      force,
+    })
+  } catch (error) { requestError(error, '图片理解失败；请确认所选模型支持视觉输入') }
+  finally { visionLoading.value = false }
 }
 
 async function removeMaterial(item: MaterialAsset): Promise<void> {
@@ -1020,15 +1055,25 @@ function masteryClass(state: string): string {
     <el-dialog destroy-on-close v-model="materialPreviewOpen" :title="materialPreview?.fileName ?? '素材预览'" width="720px">
       <template v-if="materialPreview">
         <p v-if="!assetUrl(materialPreview)" role="status">素材不可用、已删除或地址未经验证，不能预览。</p>
-        <img
-          v-else-if="materialPreview.kind === 'image'"
-          :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)"
-          :alt="materialPreview.fileName"
-          class="preview-material"
-        />
+        <template v-else-if="materialPreview.kind === 'image'">
+          <div class="vision-image-wrap">
+            <img :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)" :alt="materialPreview.fileName" class="preview-material" />
+            <div v-for="(region, index) in visionAnalysis?.regions ?? []" :key="index" class="vision-region" :style="{ left: `${region.x * 100}%`, top: `${region.y * 100}%`, width: `${region.width * 100}%`, height: `${region.height * 100}%` }"><span>{{ region.label }} · 模型估算</span></div>
+          </div>
+          <div class="vision-controls">
+            <el-select v-model="visionModelId" placeholder="选择视觉模型配置" style="width: 230px" @visible-change="loadVisionModels" @change="visionAnalysis = null">
+              <el-option v-for="model in visionModels" :key="model.id" :label="`${model.name} · ${model.modelName}`" :value="model.id" />
+            </el-select>
+            <el-input v-model="visionPrompt" placeholder="可选：想了解图片中的什么？" maxlength="4000" />
+            <el-button type="primary" :loading="visionLoading" @click="analyzePreviewImage()">{{ visionAnalysis ? '继续追问' : '讲解此图' }}</el-button>
+            <el-button v-if="visionAnalysis" :loading="visionLoading" @click="analyzePreviewImage(true)">重新分析</el-button>
+          </div>
+          <p v-if="visionAnalysis?.cached" class="preview-meta">已使用缓存分析结果</p>
+          <div v-if="visionAnalysis?.explanation" class="vision-explanation md-body">{{ visionAnalysis.explanation }}</div>
+        </template>
         <audio v-else-if="materialPreview.kind === 'audio'" :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)" controls class="preview-audio" />
         <video v-else-if="materialPreview.kind === 'video'" :src="assetUrl(materialPreview)" @error="markMaterialBroken(materialPreview.id)" controls class="preview-material" />
-        <p class="preview-meta">AI 仅接收素材描述或转写，不会自动观看或听取本文件。</p>
+        <p class="preview-meta">AI 仅在点击“讲解此图”后将图片发送给所选视觉模型；图片数据不会写入日志。</p>
         <p v-if="materialPreview.caption" class="preview-caption">{{ materialPreview.caption }}</p>
         <p class="preview-meta">
           {{ materialPreview.kind }} · {{ formatBytes(materialPreview.sizeBytes) }} ·
@@ -1386,6 +1431,35 @@ function masteryClass(state: string): string {
   margin-top: auto;
 }
 
+.vision-image-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+.vision-image-wrap .preview-material { display: block; }
+.vision-region {
+  position: absolute;
+  border: 2px solid #ffcc66;
+  background: rgb(255 204 102 / 12%);
+  pointer-events: none;
+}
+.vision-region span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 5px;
+  color: #171717;
+  background: #ffcc66;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.vision-controls { display: flex; gap: 8px; margin: 14px 0; }
+.vision-explanation {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--ml-border);
+  border-radius: 8px;
+}
 .preview-material {
   width: 100%;
   max-height: 60vh;
