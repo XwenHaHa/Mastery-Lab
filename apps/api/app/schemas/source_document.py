@@ -26,3 +26,4 @@ class SourceDocumentPreview(CamelModel):
     final_url: str = ""
     fetched_at: str = ""
     page_title: str = ""
+    diagrams: list[dict[str, Any]] = Field(default_factory=list)

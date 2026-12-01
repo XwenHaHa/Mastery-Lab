@@ -240,6 +240,7 @@ test('mounted preview resets pagination on point/course changes and clears stale
     '@/utils/sourcePreviewLoader': await helper('sourcePreviewLoader'),
     './SourceDocumentBlocks.vue': { default: defineComponent({ props: ['blocks'], setup: props => () => h('snapshot', {}, props.blocks.map(b => b.id).join(' ')) }) },
     './PptxSlidePreview.vue': { default: defineComponent({ props: ['block'], setup: props => () => h('pptx-slide', {}, props.block?.id ?? '') }) },
+    './DiagramStudyPanel.vue': { default: defineComponent({ props: ['courseId', 'diagrams'], setup: () => () => h('diagram-study') }) },
   }
   const js = ts.transpileModule(compiled.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const exports = {}

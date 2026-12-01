@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.response import ConflictError, NotFoundError, ValidationError
-from ..db.models import Chapter, Course, KnowledgePoint, LearningSession, TeachingProgress
+from ..db.models import Chapter, Course, DiagramRecord, KnowledgePoint, LearningSession, MaterialNode, MaterialNodePoint, TeachingProgress
 from ..schemas.course import (
     ChapterCreate,
     ChapterOut,
@@ -409,7 +409,33 @@ def get_source_document(
     course = get_course(session, course_id)
     if point_id is not None:
         _get_point(session, point_id, course_id)  # Check ownership even for legacy/no-source courses.
-    return source_document.preview_source(course, point_id, offset, limit)
+    result = source_document.preview_source(course, point_id, offset, limit)
+    result["diagrams"] = list_diagrams(session, course_id, point_id)
+    return result
+
+
+def list_diagrams(session: Session, course_id: int, point_id: int | None = None) -> list[dict[str, Any]]:
+    get_course(session, course_id)
+    query = session.query(DiagramRecord).filter(DiagramRecord.course_id == course_id)
+    if point_id is not None:
+        _get_point(session, point_id, course_id)
+        direct_nodes = session.query(MaterialNode.id).filter(MaterialNode.knowledge_point_id == point_id)
+        linked_nodes = session.query(MaterialNodePoint.node_id).filter(MaterialNodePoint.knowledge_point_id == point_id)
+        query = query.filter(DiagramRecord.node_id.in_(direct_nodes.union(linked_nodes)))
+    records = query.order_by(DiagramRecord.id).all()
+    results = []
+    for record in records:
+        try:
+            diagram = json.loads(record.diagram_json or "{}")
+        except (TypeError, json.JSONDecodeError):
+            diagram = {"parse_status": "failed", "nodes": [], "edges": [], "issues": []}
+        results.append({
+            "id": record.id, "document_id": record.document_id, "node_id": record.node_id,
+            "source_asset_id": record.source_asset_id, "title": record.title,
+            "content_hash": record.content_hash, "schema_version": record.schema_version,
+            "parser_version": record.parser_version, **diagram,
+        })
+    return results
 
 
 def update_course(session: Session, course_id: int, payload: CourseUpdate) -> CourseDetail:

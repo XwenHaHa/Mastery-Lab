@@ -220,6 +220,20 @@ export interface SourceBlock {
   }
 }
 
+export interface DiagramPayload {
+  readonly id: number
+  readonly title: string
+  readonly source_content: string
+  readonly source_location: SourceLocation
+  readonly source_asset_id: number | null
+  readonly diagram_type: string
+  readonly layout_direction?: string
+  readonly parse_status: string
+  readonly issues: readonly { readonly code: string; readonly message: string }[]
+  readonly nodes: readonly { readonly id: string; readonly label: string; readonly node_type: string; readonly shape: string }[]
+  readonly edges: readonly { readonly source: string; readonly target: string; readonly label: string; readonly edge_type: string }[]
+}
+
 export interface SourceDocumentPage {
   readonly available: boolean
   readonly documentId: string
@@ -234,6 +248,7 @@ export interface SourceDocumentPage {
   readonly limit: number
   readonly blocks: readonly SourceBlock[]
   readonly warnings: readonly string[]
+  readonly diagrams?: readonly DiagramPayload[]
 }
 
 export interface SourceDocumentQuery {

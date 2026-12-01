@@ -417,6 +417,28 @@ class MaterialNodePoint(Base):
     node: Mapped[MaterialNode] = relationship(back_populates="point_links")
 
 
+class DiagramRecord(Base):
+    """Versioned diagram structure extracted from a canonical source node."""
+
+    __tablename__ = "diagrams"
+    __table_args__ = (UniqueConstraint("node_id", "content_hash", "parser_version", name="uq_diagrams_node_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("material_documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("material_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_asset_id: Mapped[int | None] = mapped_column(ForeignKey("materials.id", ondelete="SET NULL"), nullable=True)
+    diagram_type: Mapped[str] = mapped_column(String(32), nullable=False, default="flowchart")
+    source_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    parser_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    parse_status: Mapped[str] = mapped_column(String(24), nullable=False, default="parsed")
+    diagram_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
 class FormulaContentRecord(Base):
     """Versioned formula extraction linked to its canonical source node."""
 

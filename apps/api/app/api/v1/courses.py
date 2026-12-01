@@ -130,6 +130,11 @@ async def import_web_url(payload: WebImportRequest, session: Session = Depends(d
         raise AppError("网页导入失败，请确认页面可公开访问后重试", code=1019, status_code=500) from exc
     return success(detail, message="网页解析完成，请确认课程结构")
 
+@router.get("/{course_id}/diagrams", summary="Read extracted course diagrams")
+def list_course_diagrams(course_id: int, session: Session = Depends(db_session)) -> ApiResponse:
+    return success(course_service.list_diagrams(session, course_id))
+
+
 @router.get(
     "/{course_id}/source-document", response_model=ApiResponse[SourceDocumentPreview],
     summary="分页读取教材结构化来源（旧教材返回 available=false）",

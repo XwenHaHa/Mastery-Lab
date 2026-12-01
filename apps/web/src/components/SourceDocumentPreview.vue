@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { courseApi, materialApi } from '@/api'
 import { ApiError } from '@/api/client'
-import type { SourceDocumentPage } from '@/api/types'
+import type { DiagramPayload, SourceDocumentPage } from '@/api/types'
 import { sourceTypeLabel } from '@/utils/sourceTypes'
 import { safeSourceHref, sourceImageUrl } from '@/utils/sourceDocument'
 import { createSourcePreviewLoader } from '@/utils/sourcePreviewLoader'
 import SourceDocumentBlocks from './SourceDocumentBlocks.vue'
 import PptxSlidePreview from './PptxSlidePreview.vue'
+import DiagramStudyPanel from './DiagramStudyPanel.vue'
 
 const props = defineProps<{ courseId: number; pointId?: number | null }>()
 const PAGE_SIZE = 100
@@ -15,6 +16,7 @@ const currentPage = ref(1)
 const selectedSlideId = ref('')
 const document = shallowRef<SourceDocumentPage | null>(null)
 const imageUrls = shallowRef<Readonly<Record<number, string>>>({})
+const diagrams = shallowRef<readonly DiagramPayload[]>([])
 const loading = ref(false)
 const error = ref('')
 const loader = createSourcePreviewLoader({ document: courseApi.sourceDocument, material: materialApi.get })
@@ -32,12 +34,14 @@ async function loadPage(): Promise<void> {
   // Never leave a previous point/course snapshot on screen during a new request.
   document.value = null
   imageUrls.value = {}
+  diagrams.value = []
   error.value = ''
   loading.value = true
   try {
     const result = await loader.load(props.courseId, { pointId: props.pointId, offset: (currentPage.value - 1) * PAGE_SIZE, limit: PAGE_SIZE })
     if (!result || generation !== viewGeneration) return
     document.value = result.document
+    diagrams.value = result.document.diagrams ?? []
     selectedSlideId.value = result.document.blocks[0]?.id ?? ''
     imageUrls.value = Object.fromEntries(result.materials.map(asset => [asset.id, sourceImageUrl(asset, props.courseId)]))
     if (result.document.total > 0 && result.document.offset >= result.document.total) currentPage.value = Math.ceil(result.document.total / PAGE_SIZE)
@@ -87,6 +91,7 @@ onBeforeUnmount(() => { viewGeneration++; loader.dispose() })
       </details>
       <p v-if="!document.available" class="source-state" data-testid="source-unavailable">此课程没有结构化来源快照（旧课程或不支持来源预览的格式），原有知识点正文仍可正常阅读。</p>
       <template v-else>
+        <DiagramStudyPanel :course-id="courseId" :diagrams="diagrams" />
         <p v-if="!document.blocks.length" class="source-state">{{ pointId ? '此知识点没有关联的来源块，可能是手工新增的知识点。' : '此文档没有可展示的来源块。' }}</p>
         <div v-else-if="isPptx" class="pptx-preview" data-testid="pptx-slide-preview">
           <nav class="slide-nav" aria-label="幻灯片列表">

@@ -10,7 +10,7 @@ import type {
   CourseSort,
   CourseSummary,
   SourceDocumentPage,
-  SourceDocumentQuery,
+  SourceDocumentQuery, DiagramPayload,
   HealthPayload,
   KnowledgePointDetail,
   KnowledgePointSummary,
@@ -133,6 +133,7 @@ export const courseApi = {
   importUrl: (url: string) => request<CourseDetail>('/courses/import-url', { method: 'POST', body: JSON.stringify({ url }) }),
   sourceDocument: (courseId: number, query: SourceDocumentQuery = {}, signal?: AbortSignal) =>
     request<SourceDocumentPage>(`/courses/${courseId}/source-document${sourceDocumentQuery(query)}`, { signal }),
+  diagrams: (courseId: number, signal?: AbortSignal) => request<DiagramPayload[]>(`/courses/${courseId}/diagrams`, { signal }),
   list: () => request<CourseSummary[]>('/courses'),
   detail: (id: number) => request<CourseDetail>(`/courses/${id}`),
   update: (id: number, payload: { title?: string; description?: string }) =>

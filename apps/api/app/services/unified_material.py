@@ -349,7 +349,7 @@ def _datetime(value: str | None) -> datetime:
 
 
 def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
-    from ..db.models import FormulaContentRecord, MaterialDocument, MaterialNode, MaterialNodePoint
+    from ..db.models import DiagramRecord, FormulaContentRecord, MaterialDocument, MaterialNode, MaterialNodePoint
     from .formula_recognition import FormulaRecognizer, normalize_formula
 
     recognizer = FormulaRecognizer()
@@ -406,6 +406,21 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
         session.add(node)
         session.flush()
         node_ids[source_node.node_key] = node.id
+        if source_node.node_type == "code" and str(source_node.metadata.get("language", "")).lower() == "mermaid":
+            from .diagram_recognition import DiagramRecognizer
+
+            diagram = DiagramRecognizer().recognize(
+                source_node.text_content, source_type=unified.source_type,
+                source_location=source_node.source_location,
+            )
+            session.add(DiagramRecord(
+                course_id=course.id, document_id=document.id, node_id=node.id,
+                source_asset_id=source_node.asset_id, diagram_type=diagram["diagram_type"],
+                source_type=unified.source_type, title=source_node.source_location.get("heading_path", [""])[-1] if source_node.source_location.get("heading_path") else "",
+                content_hash=diagram["content_hash"], schema_version=diagram["schema_version"],
+                parser_version=diagram["parser_version"], parse_status=diagram["parse_status"],
+                diagram_json=_dump(diagram),
+            ))
         formula_source = source_node.text_content or _dump(source_node.structured_content)
         formulas = [] if source_node.node_type == "code" else recognizer.recognize(
             formula_source,
@@ -485,6 +500,44 @@ def persist_unified_document(session, course, parsed: ParsedMaterial, *, source_
     if not unified.source_snapshot:
         _attach_point_links(unified, course)
     return _save_document(session, course, unified)
+
+
+def ensure_diagram_records(session) -> int:
+    """Idempotently recognize Mermaid nodes already stored in canonical documents."""
+    from ..db.models import DiagramRecord, MaterialDocument, MaterialNode
+    from .diagram_recognition import DiagramRecognizer
+
+    existing = {(node_id, content_hash, parser_version) for node_id, content_hash, parser_version in
+                session.query(DiagramRecord.node_id, DiagramRecord.content_hash, DiagramRecord.parser_version).all()}
+    rows = session.query(MaterialNode, MaterialDocument).join(
+        MaterialDocument, MaterialNode.document_id == MaterialDocument.id
+    ).filter(MaterialNode.node_type == "code").order_by(MaterialNode.id).all()
+    recognizer = DiagramRecognizer()
+    added = 0
+    for node, document in rows:
+        try:
+            metadata = json.loads(node.metadata_json or "{}")
+            if str(metadata.get("language", "")).lower() != "mermaid":
+                continue
+            location = json.loads(node.source_location_json or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        diagram = recognizer.recognize(node.text_content, source_type=document.source_type, source_location=location)
+        key = (node.id, diagram["content_hash"], diagram["parser_version"])
+        if key in existing:
+            continue
+        heading = location.get("heading_path") or []
+        session.add(DiagramRecord(
+            course_id=document.course_id, document_id=document.id, node_id=node.id, source_asset_id=node.asset_id,
+            diagram_type=diagram["diagram_type"], source_type=document.source_type,
+            title=str(heading[-1]) if heading else "", content_hash=diagram["content_hash"],
+            schema_version=diagram["schema_version"], parser_version=diagram["parser_version"],
+            parse_status=diagram["parse_status"], diagram_json=_dump(diagram),
+        ))
+        existing.add(key)
+        added += 1
+    session.flush()
+    return added
 
 
 def ensure_formula_records(session) -> int:
@@ -595,7 +648,7 @@ def get_teaching_material(course, *, point_id: int | None = None, node_id: str |
     """Read source text, typed nodes, quality and locators through the canonical model."""
     document = getattr(course, "material_document", None)
     if document is None:
-        return {"available": False, "teaching_text": "", "nodes": [], "source": {}}
+        return {"available": False, "teaching_text": "", "nodes": [], "diagrams": [], "source": {}}
     all_nodes = list(document.nodes)
     point_node_ids = None
     if point_id is not None:
@@ -628,6 +681,25 @@ def get_teaching_material(course, *, point_id: int | None = None, node_id: str |
         "asset_id": node.asset_id,
     } for node in candidates]
     teaching_text = "\n\n".join(node["text_content"] for node in result_nodes if node["text_content"].strip())
+    diagrams = []
+    try:
+        from sqlalchemy.orm import object_session
+        from ..db.models import DiagramRecord
+
+        db = object_session(course)
+        if db is not None:
+            rows = db.query(DiagramRecord).filter(DiagramRecord.document_id == document.id).order_by(DiagramRecord.id).all()
+            allowed_ids = point_node_ids
+            for row in rows:
+                if allowed_ids is not None and row.node_id not in allowed_ids:
+                    continue
+                diagram = json.loads(row.diagram_json or "{}")
+                if diagram.get("parse_status") == "parsed":
+                    diagrams.append({"title": row.title, "source_location": diagram.get("source_location", {}),
+                                     "nodes": diagram.get("nodes", []), "edges": diagram.get("edges", []),
+                                     "issues": diagram.get("issues", [])})
+    except (TypeError, json.JSONDecodeError):
+        diagrams = []
     source_metadata = json.loads(document.metadata_json or "{}")
     source = {
         "document_key": document.document_key,
@@ -640,4 +712,4 @@ def get_teaching_material(course, *, point_id: int | None = None, node_id: str |
         "parse_summary": json.loads(document.parse_summary_json or "{}"),
         **{key: source_metadata[key] for key in ("original_url", "final_url", "fetched_at") if key in source_metadata},
     }
-    return {"available": True, "teaching_text": teaching_text, "nodes": result_nodes, "source": source}
+    return {"available": True, "teaching_text": teaching_text, "nodes": result_nodes, "diagrams": diagrams, "source": source}
