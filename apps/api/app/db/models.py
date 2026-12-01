@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from . import Base
@@ -415,6 +415,38 @@ class MaterialNodePoint(Base):
     knowledge_point_id: Mapped[int] = mapped_column(ForeignKey("knowledge_points.id", ondelete="CASCADE"), primary_key=True)
 
     node: Mapped[MaterialNode] = relationship(back_populates="point_links")
+
+
+class FormulaContentRecord(Base):
+    """Versioned formula extraction linked to its canonical source node."""
+
+    __tablename__ = "formula_contents"
+    __table_args__ = (
+        UniqueConstraint("node_id", "content_hash", name="uq_formula_contents_node_hash"),
+        Index("ix_formula_contents_document", "document_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("material_documents.id", ondelete="CASCADE"), nullable=False)
+    node_id: Mapped[int] = mapped_column(ForeignKey("material_nodes.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_asset_id: Mapped[int | None] = mapped_column(ForeignKey("materials.id", ondelete="SET NULL"), nullable=True)
+    source_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    original_content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    latex: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    mathml: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    plain_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    formula_type: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+    variables_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    symbols_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    semantic_structure_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recognition_method: Mapped[str] = mapped_column(String(32), nullable=False, default="native_markup")
+    source_location_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    parse_status: Mapped[str] = mapped_column(String(24), nullable=False, default="parsed")
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    parser_version: Mapped[str] = mapped_column(String(64), nullable=False, default="formula-native-v1")
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
 class TeachingActivityInstance(Base):

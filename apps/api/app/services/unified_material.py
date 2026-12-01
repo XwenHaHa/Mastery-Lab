@@ -349,7 +349,10 @@ def _datetime(value: str | None) -> datetime:
 
 
 def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
-    from ..db.models import MaterialDocument, MaterialNode, MaterialNodePoint
+    from ..db.models import FormulaContentRecord, MaterialDocument, MaterialNode, MaterialNodePoint
+    from .formula_recognition import FormulaRecognizer, normalize_formula
+
+    recognizer = FormulaRecognizer()
 
     document_key = _stable_id(unified.document_key, str(course.id))
     document = MaterialDocument(
@@ -403,6 +406,39 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
         session.add(node)
         session.flush()
         node_ids[source_node.node_key] = node.id
+        formula_source = source_node.text_content or _dump(source_node.structured_content)
+        formulas = [] if source_node.node_type == "code" else recognizer.recognize(
+            formula_source,
+            source_type=unified.source_type,
+            source_location=source_node.source_location,
+        )
+        if source_node.node_type == "formula" and not formulas:
+            raw_formula = source_node.structured_content.get("latex") or source_node.structured_content.get("mathml") or source_node.text_content
+            if raw_formula:
+                formulas = [normalize_formula(
+                    str(raw_formula), unified.source_type, source_location=source_node.source_location
+                )]
+        for formula in formulas:
+            session.add(FormulaContentRecord(
+                document_id=document.id,
+                node_id=node.id,
+                source_asset_id=source_node.asset_id,
+                source_type=formula.source_type,
+                original_content=formula.original_content,
+                latex=formula.latex,
+                mathml=formula.mathml,
+                plain_text=formula.plain_text,
+                formula_type=formula.formula_type,
+                variables_json=_dump(formula.variables),
+                symbols_json=_dump(formula.symbols),
+                semantic_structure_json=_dump(formula.semantic_structure),
+                confidence=formula.confidence,
+                recognition_method=formula.recognition_method,
+                source_location_json=_dump(formula.source_location),
+                parse_status=formula.parse_status,
+                content_hash=formula.content_hash,
+                parser_version=formula.parser_version,
+            ))
         for point_id in valid_points:
             session.add(MaterialNodePoint(node_id=node.id, knowledge_point_id=point_id))
     session.flush()
@@ -449,6 +485,53 @@ def persist_unified_document(session, course, parsed: ParsedMaterial, *, source_
     if not unified.source_snapshot:
         _attach_point_links(unified, course)
     return _save_document(session, course, unified)
+
+
+def ensure_formula_records(session) -> int:
+    """Backfill deterministic formula records for already persisted source nodes."""
+    from ..db.models import FormulaContentRecord, MaterialDocument, MaterialNode
+    from .formula_recognition import FormulaRecognizer, normalize_formula
+
+    recognizer = FormulaRecognizer()
+    count = 0
+    rows = session.query(MaterialNode, MaterialDocument).join(
+        MaterialDocument, MaterialNode.document_id == MaterialDocument.id
+    ).order_by(MaterialNode.id).all()
+    existing_node_ids = {
+        node_id for (node_id,) in session.query(FormulaContentRecord.node_id).distinct().all()
+    }
+    for node, document in rows:
+        if node.id in existing_node_ids:
+            continue
+        try:
+            structured = json.loads(node.structured_content_json or "{}")
+            source_location = json.loads(node.source_location_json or "{}")
+        except (TypeError, json.JSONDecodeError):
+            structured, source_location = {}, {}
+        formula_source = node.text_content or _dump(structured)
+        formulas = [] if node.node_type == "code" else recognizer.recognize(
+            formula_source, source_type=document.source_type, source_location=source_location
+        )
+        if node.node_type == "formula" and not formulas:
+            raw_formula = structured.get("latex") or structured.get("mathml") or node.text_content
+            if raw_formula:
+                formulas = [normalize_formula(
+                    str(raw_formula), document.source_type, source_location=source_location
+                )]
+        for formula in formulas:
+            session.add(FormulaContentRecord(
+                document_id=document.id, node_id=node.id, source_asset_id=node.asset_id,
+                source_type=formula.source_type, original_content=formula.original_content,
+                latex=formula.latex, mathml=formula.mathml, plain_text=formula.plain_text,
+                formula_type=formula.formula_type, variables_json=_dump(formula.variables),
+                symbols_json=_dump(formula.symbols), semantic_structure_json=_dump(formula.semantic_structure),
+                confidence=formula.confidence, recognition_method=formula.recognition_method,
+                source_location_json=_dump(formula.source_location), parse_status=formula.parse_status,
+                content_hash=formula.content_hash, parser_version=formula.parser_version,
+            ))
+            count += 1
+    session.flush()
+    return count
 
 
 def ensure_unified_documents(session) -> int:

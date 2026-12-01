@@ -9,7 +9,7 @@ import { renderToString } from 'vue/server-renderer'
 // No backend or dependency additions. Vite loads the real TypeScript/Vue modules in memory.
 const root = fileURLToPath(new URL('../../', import.meta.url))
 async function helper(name) {
-  vite ??= await createServer({ root, server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' })
+  vite ??= await createServer({ root, server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   return vite.ssrLoadModule(`/src/utils/${name}.ts`)
 }
 const block = (id, text = id, extra = {}) => ({
@@ -137,7 +137,7 @@ test('stale failures are ignored, active errors surface and missing materials ar
 
 let vite
 async function component(name) {
-  vite ??= await createServer({ root, server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' })
+  vite ??= await createServer({ root, server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   return (await vite.ssrLoadModule(`/src/components/${name}.vue`)).default
 }
 after(async () => { await vite?.close() })
@@ -206,7 +206,7 @@ test('images require matching course/id, raster image MIME and the exact materia
 })
 
 test('API source-document method sends exact course, point, bounds and abort signal', async () => {
-  vite ??= await createServer({ root, server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' })
+  vite ??= await createServer({ root, server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   const { courseApi } = await vite.ssrLoadModule('/src/api/index.ts')
   const controller = new AbortController()
   const previous = globalThis.fetch
@@ -336,4 +336,16 @@ test('dashboard and course empty-state copy advertise supported DOCX consistentl
   }
   assert.match(courses.split('\n').find(line => line.includes('导入一份')), /DOCX/)
   assert.match(courses.split('\n').find(line => line.includes('留空则按教材类型')), /DOCX/)
+})
+
+
+test('markdown renders inline and display formulae with KaTeX and preserves invalid input', async () => {
+  const { renderMarkdown } = await helper('markdown')
+  const html = renderMarkdown('Energy is $E=mc^2$.\n\n$$\\frac{a}{b}$$')
+  assert.match(html, /class="katex"/)
+  assert.match(html, /class="katex-display"/)
+  assert.match(html, /msupsub/)
+  const invalid = renderMarkdown('$$\\notARealCommand{$$')
+  assert.match(invalid, /data-lang="math"/)
+  assert.match(invalid, /\\notARealCommand/)
 })

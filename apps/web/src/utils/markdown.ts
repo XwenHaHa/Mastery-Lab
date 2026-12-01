@@ -60,7 +60,7 @@ function renderMath(expression: string, display: boolean): string | null {
   try {
     return katex.renderToString(source, {
       displayMode: display,
-      throwOnError: false,
+      throwOnError: true,
       trust: false,
       strict: false,
       output: 'html',
