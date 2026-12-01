@@ -1,0 +1,11 @@
+{
+  "sample": "pptx/complex.pptx",
+  "source": "Locally generated valid OOXML QA fixture; generator and scope documented in docs/qa/fixtures/pptx/README.md.",
+  "expected": {
+    "images": 2,
+    "tables": 1,
+    "slide_number_starts_at": 1,
+    "notes_and_blank_slide_in_original": true,
+    "source_locator": "slide number and element order"
+  }
+}

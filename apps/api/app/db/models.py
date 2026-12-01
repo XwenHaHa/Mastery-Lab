@@ -108,6 +108,9 @@ class Course(Base):
         order_by="Chapter.sort_order",
         lazy="selectin",
     )
+    material_document: Mapped["MaterialDocument | None"] = relationship(
+        back_populates="course", cascade="all, delete-orphan", uselist=False, lazy="selectin"
+    )
 
 
 class Chapter(Base):
@@ -338,6 +341,80 @@ class Material(Base):
     caption: Mapped[str] = mapped_column(Text, nullable=False, default="")
     source_ref: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class MaterialDocument(Base):
+    """Versioned canonical document projection for one course-owned source."""
+
+    __tablename__ = "material_documents"
+    __table_args__ = (UniqueConstraint("course_id", name="uq_material_documents_course"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    parser_version: Mapped[str] = mapped_column(String(64), nullable=False, default="legacy-v1")
+    source_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    source_uri: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    content_version: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    parsed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    parse_status: Mapped[str] = mapped_column(String(24), nullable=False, default="parsed")
+    parse_summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    language: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    source_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+    course: Mapped[Course] = relationship(back_populates="material_document")
+    nodes: Mapped[list["MaterialNode"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", order_by="MaterialNode.order_index", lazy="selectin"
+    )
+
+
+class MaterialNode(Base):
+    """Ordered, typed source node; full format-specific payload remains intact."""
+
+    __tablename__ = "material_nodes"
+    __table_args__ = (
+        UniqueConstraint("document_id", "node_key", name="uq_material_nodes_document_key"),
+        Index("ix_material_nodes_document_order", "document_id", "order_index"),
+        Index("ix_material_nodes_document_type", "document_id", "node_type"),
+        Index("ix_material_nodes_knowledge_point", "knowledge_point_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("material_documents.id", ondelete="CASCADE"), nullable=False)
+    node_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    parent_node_id: Mapped[int | None] = mapped_column(ForeignKey("material_nodes.id", ondelete="CASCADE"), nullable=True)
+    knowledge_point_id: Mapped[int | None] = mapped_column(ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=True)
+    node_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    text_content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    structured_content_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("materials.id", ondelete="SET NULL"), nullable=True)
+    source_location_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    parse_quality: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    parse_status: Mapped[str] = mapped_column(String(24), nullable=False, default="parsed")
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+    document: Mapped[MaterialDocument] = relationship(back_populates="nodes")
+    parent: Mapped["MaterialNode | None"] = relationship(remote_side="MaterialNode.id", back_populates="children")
+    children: Mapped[list["MaterialNode"]] = relationship(back_populates="parent", cascade="all, delete-orphan", order_by="MaterialNode.order_index")
+    asset: Mapped["Material | None"] = relationship()
+    point_links: Mapped[list["MaterialNodePoint"]] = relationship(back_populates="node", cascade="all, delete-orphan", lazy="selectin")
+
+
+class MaterialNodePoint(Base):
+    """Many-to-many source-block mapping for points spanning the same source node."""
+
+    __tablename__ = "material_node_points"
+
+    node_id: Mapped[int] = mapped_column(ForeignKey("material_nodes.id", ondelete="CASCADE"), primary_key=True)
+    knowledge_point_id: Mapped[int] = mapped_column(ForeignKey("knowledge_points.id", ondelete="CASCADE"), primary_key=True)
+
+    node: Mapped[MaterialNode] = relationship(back_populates="point_links")
 
 
 class TeachingActivityInstance(Base):

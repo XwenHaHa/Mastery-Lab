@@ -13,6 +13,7 @@ from __future__ import annotations
 from ..core.config import settings
 from ..db.models import ChatMessage, Chapter, Course, KnowledgePoint
 from .source_document import source_context
+from .unified_material import get_teaching_material
 
 
 def _clip(text: str | None, limit: int) -> tuple[str, bool]:
@@ -37,6 +38,8 @@ def build_context_block(
 ) -> str:
     """把「课程 → 章节 → 知识点 → 教材原文」压成一段可复用的上下文。"""
     limit = context_chars or settings.classroom_context_chars
+    point_id = getattr(point, "id", None)
+    unified = get_teaching_material(course, point_id=point_id) if point_id is not None else {"available": False, "nodes": []}
     content = (point.content or '').strip()
     truncated = False
     if getattr(course, 'source_type', '') == 'pptx' and '[演讲者备注]' in content:
@@ -76,10 +79,37 @@ def build_context_block(
     lines.append(
         "请只围绕这个知识点教学；教材原文是事实依据，补充通用知识时必须用「补充：」标明。"
     )
+    unified_references = [_format_unified_node(node) for node in unified["nodes"]]
+    if unified_references:
+        lines.extend(["", "[统一教材节点与原文定位]", *unified_references])
     note = source_context(course, point)
     if note:
         lines.append(note)
     return "\n".join(lines)
+
+
+def _format_unified_node(node: dict) -> str:
+    location = node["source_location"]
+    locator = ", ".join(
+        f"{key}={location[key]}"
+        for key in ("page_number", "slide_number", "paragraph_index", "block_index", "heading_path")
+        if location.get(key) not in (None, "", [])
+    )
+    source_uri = location.get("source_uri")
+    source = f"source: {source_uri}" if source_uri else "source: not recorded"
+    if locator:
+        source += f" ({locator})"
+    labels = [f"type: {node['node_type']}", source]
+    if node["parse_quality"]:
+        labels.append(f"quality: {node['parse_quality']}")
+    if node["parse_status"] != "parsed":
+        labels.append(f"status: {node['parse_status']}; use cautiously")
+    status_notice = ""
+    if node["parse_status"] == "unparsed":
+        status_notice = "\nDo not claim to have read or understood this source content; refer to the original material."
+    elif node["parse_status"] == "needs_review":
+        status_notice = "\nThis content has uncertain extraction quality; disclose uncertainty and do not present it as verified source text."
+    return f"[Unified material node | {'; '.join(labels)}]{status_notice}"
 
 
 def trim_history(

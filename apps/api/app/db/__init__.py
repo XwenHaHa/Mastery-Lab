@@ -175,6 +175,12 @@ def init_db() -> None:
     with engine.begin() as conn:
         conn.execute(text("UPDATE knowledge_points SET completion_source='legacy_manual' WHERE learning_status='completed' AND completion_source IS NULL"))
     _backfill_mastery()
+    from ..services.unified_material import ensure_unified_documents
+    with SessionLocal() as session:
+        migrated = ensure_unified_documents(session)
+        session.commit()
+        if migrated:
+            logger.info("unified material backfill: %s courses", migrated)
     logger.info("数据库就绪: %s", settings.resolved_database_url)
 
 

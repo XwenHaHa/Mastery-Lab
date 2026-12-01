@@ -379,6 +379,12 @@ def create_draft(session: Session, saved: SavedMaterial, parsed: ParsedMaterial)
         session.add(course)
         session.flush()  # IDs for course, points and source mappings; not a commit.
         _persist_source(session, course, saved, parsed, created_files, created_dirs)
+        from .unified_material import persist_unified_document
+        persist_unified_document(
+            session, course, parsed, source_name=saved.display_name,
+            source_uri=(parsed.source_document or {}).get("original_url") or saved.relative_path,
+            content_version=saved.sha256,
+        )
         session.flush()
         # Validate/render before committing. No fallible post-commit DB reload
         # that could cause a successful import's source to be deleted as a failure.

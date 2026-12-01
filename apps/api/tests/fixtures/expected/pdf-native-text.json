@@ -1,0 +1,13 @@
+{
+  "sample": "pdf/native-text.pdf",
+  "source": "P2.3 generated local native-text sample; generator documented at tests/fixtures/pdf_p23/generate_samples.py.",
+  "expected": {
+    "pages": 1,
+    "first_block_page_number": 1,
+    "required_ascii_fragments": [
+      "Python Functions",
+      "add"
+    ],
+    "source_locator": "page number and text-block bounding boxes; PDF coordinate convention still requires explicit documentation"
+  }
+}

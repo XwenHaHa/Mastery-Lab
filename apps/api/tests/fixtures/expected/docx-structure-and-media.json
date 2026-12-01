@@ -1,0 +1,16 @@
+{
+  "sample": "docx/structure-and-media.docx",
+  "source": "Locally generated valid OOXML QA fixture; generator and scope documented in docs/qa/fixtures/docx/README.md.",
+  "expected": {
+    "images": 1,
+    "tables": 2,
+    "has_table_node": true,
+    "required_structure": [
+      "ordered lists",
+      "nested unordered lists",
+      "merged cells",
+      "nested table"
+    ],
+    "source_locator": "paragraph/table/cell indexes; not physical page layout"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "sample": "markdown/python-basics.md",
+  "source": "Curated repository QA sample; markdown file is the measured source.",
+  "expected": {
+    "code_blocks": 3,
+    "required_ascii_fragments": [
+      "price = 37",
+      "books =",
+      "if "
+    ],
+    "source_locator": "file URI; line-level locator unavailable in current markdown adapter"
+  }
+}

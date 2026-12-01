@@ -8,8 +8,7 @@
 
 ## 1. 表结构
 
-当前 ORM 共 19 张表。第 1 节先介绍 P0–P1.3 的七张基础表：`model_configs`、`app_settings`、`courses`、`chapters`、`knowledge_points`、`learning_sessions`、`chat_messages`；后续章节描述教学状态、活动、学习档案和素材表。
-字段以 `apps/api/app/db/models.py` 为准。当前 schema 版本为 **9**；P1.7 不增加表列。P1.5 为 6，P1.4 为 5，P1.3 为 4。升级只做加表/加列，不删除用户课程、对话与学习记录。升级前建议备份 `data/mastery_lab.db`。
+当前 ORM 共 22 张表。第 1 节介绍配置、课程、教学状态、素材及 P2.5 新增的规范教材表；字段以 `apps/api/app/db/models.py` 为准。当前数据库 schema 版本为 **10**。升级只加表/加列或幂等回填，不删除用户课程、对话与学习记录。升级前建议备份 `data/mastery_lab.db`。
 
 ### 1.1 `model_configs` — 模型接入配置
 
@@ -136,6 +135,16 @@ CREATE UNIQUE INDEX ix_model_configs_name ON model_configs (name);
 - 时间在库里以 naive UTC 保存，接口输出时统一补 `Z`（`course_service._utc`），
   避免前端按本地时区解析时凭空偏移。
 
+### 1.7 统一教材结构（P2.5）
+
+| 表 | 用途 | 关键约束 |
+| --- | --- | --- |
+| `material_documents` | 每门课程当前解析文档及模型/解析器版本、质量摘要、来源快照 | `course_id` 唯一外键；删除课程级联 |
+| `material_nodes` | 有序层级内容节点；原始结构保存在 JSON，定位/质量独立记录 | 同文档 `node_key` 唯一；可选父节点、知识点、素材外键 |
+| `material_node_points` | 一个原文节点映射多个知识点的兼容关联 | `(node_id, knowledge_point_id)` 联合主键 |
+
+图片等二进制素材继续使用已有 `materials` 表，不另建重复资产表。`Course.parse_meta.source_document` 保留为来源快照；规范节点与新导入课程在同一事务写入。历史无快照课程生成 `legacy_unlocated` 节点，不推断页码/段落位置。AI 教学读取优先使用规范节点，空/缺失时兼容旧知识点正文。
+
 ## 2. 业务不变量
 
 | 规则 | 实现位置 | 说明 |
@@ -188,6 +197,7 @@ data/
 
   实测：本机旧库（3 门课程 / 9 章 / 16 个知识点）升级后行数与内容不变，日志输出三行「增量迁移：表新增列」。
 - **v3 → v4（P1.3）**：只新增 `learning_sessions` / `chat_messages` 两表，由 `create_all()` 幂等补建，旧课程、进度和模型配置不重建。
+- **v9 → v10（P2.5）**：`create_all()` 幂等创建 `material_documents`、`material_nodes`、`material_node_points`，随后在单个 session transaction 中为缺少规范文档的历史课程回填节点。源快照与学习记录不重写；`ensure_unified_documents()` 按课程跳过已有文档，可重复启动。`app_settings.schema_version` 在 API lifespan 初始化成功后记录为 `10`。
 - 现阶段不允许静默修改已有列或删库；未来字段类型/名称变化必须先设计备份和可回滚迁移。
 - 引入 Alembic 的时机：下一次需要修改已有列，或需要保留真实学习进度做结构升级时。届时把 v3 结构作为
   baseline revision，并在 `scripts/start-api.ps1` 里执行 `alembic upgrade head`。
@@ -282,7 +292,7 @@ P1.5 新增 6 张表，并在 `knowledge_points` 增加 `mastery_state`、`maste
 ## 9. P1.6 通用教学结构（schema 7–9）
 
 P1.6 只做增量：新增列全部带默认值，新表由 `create_all()` 创建，旧数据不回写、不重算。
-`SCHEMA_VERSION` 当前为 `9`。
+`SCHEMA_VERSION` 在 P2.5 新增统一教材表后为 `10`；P1.6 的 schema 7–9 只作为历史版本说明。
 
 ### 9.1 `teaching_progress` 增量列（schema 7）
 

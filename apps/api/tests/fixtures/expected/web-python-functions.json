@@ -1,0 +1,11 @@
+{
+  "sample": "web/python-functions.html",
+  "source": "Local static HTML QA snapshot authored for deterministic parser tests; no external site or access-control bypass.",
+  "expected": {
+    "title": "Python Functions",
+    "has_code_block": true,
+    "has_table": true,
+    "final_url": "https://example.test/python-functions",
+    "source_locator": "URL, heading path, and content block index"
+  }
+}

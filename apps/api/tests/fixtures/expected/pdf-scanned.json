@@ -1,0 +1,9 @@
+{
+  "sample": "pdf/scanned.pdf",
+  "source": "P2.3 generated local raster-scan sample; generator documented at tests/fixtures/pdf_p23/generate_samples.py.",
+  "expected": {
+    "pages": 2,
+    "ocr_quality_is_explicit": true,
+    "never_claim_ocr_is_verified_without_confidence": true
+  }
+}
