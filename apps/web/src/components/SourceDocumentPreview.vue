@@ -1,10 +1,10 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { courseApi, materialApi } from '@/api'
 import { ApiError } from '@/api/client'
 import type { SourceDocumentPage } from '@/api/types'
 import { sourceTypeLabel } from '@/utils/sourceTypes'
-import { sourceImageUrl } from '@/utils/sourceDocument'
+import { safeSourceHref, sourceImageUrl } from '@/utils/sourceDocument'
 import { createSourcePreviewLoader } from '@/utils/sourcePreviewLoader'
 import SourceDocumentBlocks from './SourceDocumentBlocks.vue'
 import PptxSlidePreview from './PptxSlidePreview.vue'
@@ -21,6 +21,7 @@ const loader = createSourcePreviewLoader({ document: courseApi.sourceDocument, m
 let viewGeneration = 0
 const isPptx = computed(() => document.value?.sourceType === 'pptx')
 const isPdf = computed(() => document.value?.sourceType === 'pdf')
+const isWeb = computed(() => document.value?.sourceType === 'web')
 const slideBlocks = computed(() => document.value?.blocks.filter(block => block.content_type === 'slide') ?? [])
 const activeSlide = computed(() => slideBlocks.value.find(block => block.id === selectedSlideId.value) ?? slideBlocks.value[0] ?? null)
 const range = computed(() => document.value?.blocks.length
@@ -75,6 +76,11 @@ onBeforeUnmount(() => { viewGeneration++; loader.dispose() })
     </div>
     <template v-else-if="document">
       <p class="source-summary">{{ document.sourceName }} · {{ sourceTypeLabel(document.sourceType) }}</p>
+      <dl v-if="isWeb" class="web-source-meta">
+        <dt>原始 URL</dt><dd><a :href="safeSourceHref(document.originalUrl) || undefined" target="_blank" rel="noopener noreferrer">{{ document.originalUrl }}</a></dd>
+        <dt>最终 URL</dt><dd><a :href="safeSourceHref(document.finalUrl) || undefined" target="_blank" rel="noopener noreferrer">{{ document.finalUrl }}</a></dd>
+        <dt>抓取时间</dt><dd>{{ document.fetchedAt }}</dd>
+      </dl>
       <details v-if="document.warnings.length" class="source-warnings" open>
         <summary>解析提醒（{{ document.warnings.length }}）</summary>
         <ul><li v-for="(warning, index) in document.warnings" :key="index">{{ warning }}</li></ul>
@@ -104,13 +110,21 @@ onBeforeUnmount(() => { viewGeneration++; loader.dispose() })
 </template>
 
 <style scoped>
+.web-source-meta { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; }
+.web-source-meta dt { color: var(--ml-text-3); }
+.web-source-meta dd { margin: 0; overflow-wrap: anywhere; }
+.web-source-meta a { color: var(--ml-accent); }
 .pptx-preview { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 16px; margin-top: 14px; }
 .slide-nav { display: grid; align-content: start; gap: 6px; max-height: 520px; overflow: auto; }
 .slide-nav button { display: grid; gap: 4px; grid-template-columns: 28px minmax(0, 1fr); text-align: left; padding: 8px; border: 1px solid var(--ml-border); border-radius: 6px; background: transparent; color: var(--ml-text-2); cursor: pointer; }
 .slide-nav button.active { border-color: var(--el-color-primary); background: var(--ml-surface); }
 .slide-nav span { color: var(--ml-text-3); }
 .slide-nav strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
-@media (max-width: 760px) { .pptx-preview { grid-template-columns: 1fr; } .slide-nav { display: flex; max-height: none; overflow-x: auto; } .slide-nav button { min-width: 150px; } }
+@media (max-width: 760px) { .web-source-meta { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; }
+.web-source-meta dt { color: var(--ml-text-3); }
+.web-source-meta dd { margin: 0; overflow-wrap: anywhere; }
+.web-source-meta a { color: var(--ml-accent); }
+.pptx-preview { grid-template-columns: 1fr; } .slide-nav { display: flex; max-height: none; overflow-x: auto; } .slide-nav button { min-width: 150px; } }
 .source-preview { min-width: 0; padding: 18px 0; border-top: 1px solid var(--ml-border); margin-top: 20px; }
 .source-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .source-preview-head h3 { font-size: 15px; font-weight: 600; margin: 0; color: var(--ml-text); }

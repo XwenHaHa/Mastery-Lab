@@ -1,4 +1,4 @@
-"""课程、章节、知识点与学习状态接口（P1.1 建，P1.2 补齐管理能力）。
+﻿"""课程、章节、知识点与学习状态接口（P1.1 建，P1.2 补齐管理能力）。
 
 路径分两类，指向同一批服务函数：
 
@@ -11,6 +11,9 @@
 """
 
 from __future__ import annotations
+
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.orm import Session
@@ -35,8 +38,11 @@ from ...schemas.course import (
     ReorderRequest,
 )
 from ...schemas.source_document import SourceDocumentPreview
+from ...schemas.web_import import WebImportRequest
 from ...services import course_service
-from ...services.materials import MaterialError, SavedMaterial, delete_material_files, parse_material, save_material
+from ...services.materials import MaterialError, SavedMaterial, _store_material, delete_material_files, parse_material, save_material
+from ...services.web_fetcher import fetch_image, fetch_url
+from ...services.web_parser import WebImportError, parse_web_html
 from ..deps import db_session
 
 router = APIRouter(prefix="/courses", tags=["courses"])
@@ -91,6 +97,38 @@ def _import_saved(session: Session, saved: SavedMaterial) -> CourseDetail:
     # create_draft owns rollback and cleanup once persistence has started.
     return course_service.create_draft(session, saved, parsed)
 
+
+@router.post(
+    "/import-url",
+    response_model=ApiResponse[CourseDetail],
+    status_code=status.HTTP_201_CREATED,
+    summary="抓取并解析单个公开网页，创建待确认课程草稿",
+)
+async def import_web_url(payload: WebImportRequest, session: Session = Depends(db_session)) -> ApiResponse:
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    try:
+        response = await run_in_threadpool(fetch_url, payload.url)
+        parsed = await run_in_threadpool(
+            lambda: parse_web_html(
+                response.content, original_url=payload.url, final_url=response.url,
+                fetched_at=fetched_at, status_code=response.status_code,
+                headers=response.headers, image_fetcher=fetch_image,
+            )
+        )
+        host = urlsplit(payload.url).hostname or "web-page"
+        display_name = f"{host[:80]} 网页"
+        saved = await run_in_threadpool(
+            _store_material, response.content, f"{host[:80]}.html", ".html", "web"
+        )
+        parsed.source_document["source_name"] = display_name
+        detail = await run_in_threadpool(course_service.create_draft, session, saved, parsed)
+    except WebImportError as exc:
+        raise AppError(exc.message, code=1018, status_code=exc.status_code) from exc
+    except MaterialError as exc:
+        raise _rethrow(exc) from exc
+    except Exception as exc:
+        raise AppError("网页导入失败，请确认页面可公开访问后重试", code=1019, status_code=500) from exc
+    return success(detail, message="网页解析完成，请确认课程结构")
 
 @router.get(
     "/{course_id}/source-document", response_model=ApiResponse[SourceDocumentPreview],

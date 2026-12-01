@@ -1,6 +1,6 @@
-import type { CourseSourceType } from '@/api/types'
+﻿import type { CourseSourceType } from '@/api/types'
 
-const LABELS: Record<CourseSourceType, string> = { markdown: 'Markdown', pdf: 'PDF', docx: 'DOCX', pptx: 'PPTX' }
+const LABELS: Record<CourseSourceType, string> = { markdown: 'Markdown', pdf: 'PDF', docx: 'DOCX', pptx: 'PPTX', web: '网页' }
 export const COURSE_FILE_MAX_BYTES = 20 * 1024 * 1024
 const ALLOWED_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.pdf', '.docx', '.pptx'])
 

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -27,6 +27,7 @@ const progress = ref(0)
 const parsing = ref(false)
 const saving = ref(false)
 const errorMessage = ref('')
+const webUrl = ref('')
 const dragActive = ref(false)
 const pickedFile = ref<File | null>(null)
 const detail = ref<CourseDetail | null>(null)
@@ -69,6 +70,23 @@ function onDrop(event: DragEvent): void {
   if (file) void startUpload(file)
 }
 
+
+async function startWebImport(): Promise<void> {
+  const url = webUrl.value.trim()
+  if (!url || uploading.value) return
+  errorMessage.value = ''
+  uploading.value = true
+  parsing.value = true
+  try {
+    detail.value = await courseApi.importUrl(url)
+    step.value = 'preview'
+  } catch (err) {
+    errorMessage.value = err instanceof ApiError ? err.message : '网页导入失败，请重试'
+  } finally {
+    uploading.value = false
+    parsing.value = false
+  }
+}
 async function startUpload(file: File): Promise<void> {
   if (uploading.value) return
   errorMessage.value = validateCourseFile(file)
@@ -322,7 +340,7 @@ function resetUpload(): void {
       <div>
         <h2 class="ml-page-title">导入教材</h2>
         <p class="ml-page-desc">
-          支持 Markdown、带文本层的 PDF、DOCX 与 PPTX。文件只保存在本机 data/courses 下，解析在本地完成，
+          支持 Markdown、PDF、DOCX、PPTX 与公开网页。资料只保存在本机 data/courses 下，网页抓取由本地服务完成，
           生成的结构需要你确认后才会成为正式课程。
         </p>
       </div>
@@ -349,6 +367,16 @@ function resetUpload(): void {
         <input ref="fileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.pptx" hidden @change="onFileChange" />
       </div>
 
+      <form class="web-import" @submit.prevent="startWebImport">
+        <div>
+          <h3>从公开网页导入</h3>
+          <p>仅抓取单个公开 HTTP/HTTPS 页面；不执行 JavaScript、不绕过登录或付费限制。</p>
+        </div>
+        <div class="web-import-controls">
+          <el-input v-model="webUrl" type="url" placeholder="https://docs.example.com/guide" maxlength="2048" :disabled="uploading" aria-label="网页 URL" />
+          <el-button type="primary" native-type="submit" :loading="uploading" :disabled="!webUrl.trim()">解析网页</el-button>
+        </div>
+      </form>
       <div v-if="uploading" class="upload-progress">
         <el-progress :percentage="progress" :stroke-width="6" :show-text="false" />
         <span class="progress-label">
@@ -479,6 +507,10 @@ function resetUpload(): void {
   max-width: 720px;
 }
 
+.web-import { display: grid; gap: 12px; margin-top: 22px; padding: 18px; border: 1px solid var(--ml-border); border-radius: 8px; background: var(--ml-surface); }
+.web-import h3 { margin: 0; font-size: 14px; color: var(--ml-text); }
+.web-import p { margin: 5px 0 0; color: var(--ml-text-3); font-size: 12px; }
+.web-import-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
 .dropzone {
   display: flex;
   flex-direction: column;

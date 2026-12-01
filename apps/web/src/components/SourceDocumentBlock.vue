@@ -29,6 +29,7 @@ const rows = computed(() => props.block.content_type === 'table' ? sourceTableRo
         </tbody>
       </table>
     </div>
+    <pre v-else-if="block.content_type === 'code_block'" class="source-code"><code :data-language="block.metadata.language || 'text'">{{ block.content.text }}</code></pre>
     <component :is="textTag" v-else class="source-text" :aria-level="headingLevel > 6 ? headingLevel : undefined">
       <SourceDocumentInline :content="block.content" :image-urls="imageUrls" />
       <span v-if="!block.content.text && !block.content.runs?.length" class="source-unavailable">此来源块没有可预览内容，请检查解析警告。</span>
@@ -43,6 +44,7 @@ const rows = computed(() => props.block.content_type === 'table' ? sourceTableRo
 .source-text { margin: 4px 0; color: var(--ml-text); line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 h1.source-text { font-size: 24px; } h2.source-text { font-size: 21px; } h3.source-text { font-size: 18px; }
 h4.source-text { font-size: 16px; } h5.source-text, h6.source-text { font-size: 14px; }
+.source-code { overflow: auto; margin: 8px 0; padding: 14px 16px; border: 1px solid var(--ml-border-strong); border-radius: 6px; background: var(--ml-surface-2); color: var(--ml-text); font: 13px/1.65 var(--ml-font-mono, Consolas, monospace); white-space: pre; }
 .source-table-scroll { overflow: auto; margin-top: 6px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 caption { text-align: left; font-size: 11px; color: var(--ml-text-3); padding-bottom: 6px; }

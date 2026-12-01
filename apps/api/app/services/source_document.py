@@ -1,4 +1,4 @@
-"""Source-document projection and querying, independent of the teaching engine."""
+﻿"""Source-document projection and querying, independent of the teaching engine."""
 from __future__ import annotations
 
 import json
@@ -194,12 +194,19 @@ def source_context(course, point) -> str:
             references.append(f"PDF page {location['page_number']} ({location.get('quality', 'unknown')})")
         elif 'slide_number' in location:
             references.append(f"\u5e7b\u706f\u7247 {location['slide_number']}")
+        elif location.get('part') == 'web':
+            original_url = source.get('original_url', '')
+            final_url = location.get('url', source.get('final_url', original_url))
+            reference = f"Web page {original_url}"
+            if final_url and final_url != original_url:
+                reference += f" (redirected to {final_url})"
+            references.append(reference)
         elif 'paragraph_index' in location:
             references.append(f"{location['part']} paragraph {location['paragraph_index']}")
         else:
             references.append(f"{location.get('part', 'Source')} table {location.get('table_index', '?')}")
     pdf_quality_warning = any(location.get('quality') not in {'normal', 'ocr'} for location in locations)
-    return ('\n[教材来源] ' + source['source_name'] + '\n' + '；'.join(references)
+    return ('\n[教材来源] ' + source['source_name'] + '\n' + '；'.join(dict.fromkeys(references))
             + '\n来源快照供追溯；当前教学以用户当前知识点正文为准。图片仅有引用与描述，未进行图像识别，不可声称看到了图片细节。'
             + ('\n文档有未完全解析的内容，不能将其作为已读取事实。' if source['warnings'] or pdf_quality_warning else ''))
 
@@ -215,4 +222,6 @@ def preview_source(course, point_id: int | None, offset: int, limit: int) -> dic
         blocks = [b for b in blocks if b['id'] in ids]
     return {'available': True, 'documentId': source['document_id'], 'sourceName': source['source_name'],
             'sourceType': source['source_type'], 'total': len(blocks), 'offset': offset, 'limit': limit,
-            'blocks': deepcopy(blocks[offset:offset + limit]), 'warnings': source['warnings']}
+            'blocks': deepcopy(blocks[offset:offset + limit]), 'warnings': source['warnings'],
+            'originalUrl': source.get('original_url', ''), 'finalUrl': source.get('final_url', ''),
+            'fetchedAt': source.get('fetched_at', ''), 'pageTitle': source.get('source_name', '')}

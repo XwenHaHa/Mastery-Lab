@@ -22,3 +22,7 @@ class SourceDocumentPreview(CamelModel):
     limit: int = Field(default=100, ge=1, le=200)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    original_url: str = ""
+    final_url: str = ""
+    fetched_at: str = ""
+    page_title: str = ""

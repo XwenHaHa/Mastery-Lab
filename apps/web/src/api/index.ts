@@ -129,6 +129,7 @@ export const courseLibraryApi = {
 
 /** 教材导入流程用（P1.1 的扁平路径，后端继续保留；导入页还要用到草稿的增删改序） */
 export const courseApi = {
+  importUrl: (url: string) => request<CourseDetail>('/courses/import-url', { method: 'POST', body: JSON.stringify({ url }) }),
   sourceDocument: (courseId: number, query: SourceDocumentQuery = {}, signal?: AbortSignal) =>
     request<SourceDocumentPage>(`/courses/${courseId}/source-document${sourceDocumentQuery(query)}`, { signal }),
   list: () => request<CourseSummary[]>('/courses'),

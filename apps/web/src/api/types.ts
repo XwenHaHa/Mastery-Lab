@@ -1,4 +1,4 @@
-/** 与后端 camelCase 响应一一对应的类型定义。 */
+﻿/** 与后端 camelCase 响应一一对应的类型定义。 */
 
 export interface HealthPayload {
   status: 'ok' | 'degraded'
@@ -115,7 +115,7 @@ export interface Chapter {
 }
 
 /** P2.1: envelope fields are camelCase; immutable source blocks retain snake_case. */
-export type CourseSourceType = 'markdown' | 'pdf' | 'docx' | 'pptx'
+export type CourseSourceType = 'markdown' | 'pdf' | 'docx' | 'pptx' | 'web'
 
 export interface SourceLocation {
   readonly part: string
@@ -225,6 +225,10 @@ export interface SourceDocumentPage {
   readonly documentId: string
   readonly sourceName: string
   readonly sourceType: CourseSourceType
+  readonly originalUrl?: string
+  readonly finalUrl?: string
+  readonly fetchedAt?: string
+  readonly pageTitle?: string
   readonly total: number
   readonly offset: number
   readonly limit: number
