@@ -1,6 +1,6 @@
 # Mastery Lab 火山引擎部署方案
 
-> **建议：先部署个人私有版。** 目前的服务器配置可以作为试运行起点，但承载能力需在部署后实测。项目仍按单用户设计，没有云端账号和用户数据隔离，不应直接面向公众开放。本文是部署计划，不代表已在服务器执行或验收。
+> **建议：先部署个人私有版。** 目前的服务器配置可以作为试运行起点，但承载能力需在部署后实测。项目仍按单用户设计，没有云端账号和用户数据隔离，不应直接面向公众开放。本文第 1–5 节是部署设计与验收清单；**实际部署记录见第 6 节（2026-12-02 已上线）**。
 
 ## 1. 服务器现状与运行边界
 
@@ -47,11 +47,11 @@ AI 推理通过外部 OpenAI 兼容 API 完成，此方案不在服务器部署�
 
 ## 5. 验收与备份
 
-- [ ] 私有入口能访问首页，直接刷新课程等页面时不会返回 404。
-- [ ] `/api/v1/health` 同源访问正常；未授权人员不能访问站点或 API，公网不能直接连接 `8000` / `5173`。
+- [x] 私有入口能访问首页，直接刷新课程等页面时不会返回 404。（已验收：`/`、`/settings`、`/dashboard`、`/courses/<uuid>` 均 200。）
+- [ ] `/api/v1/health` 同源访问正常；未授权人员不能访问站点或 API，公网不能直接连接 `8000` / `5173`。（部分验收：同源 200、`8000` 公网不可达；但按需求已关闭 nginx Basic Auth，站点与 API 目前公网可直接访问，待应用内登录补齐后才能勾选。）
 - [ ] 模型配置可以保存，真实模型连接成功，教学回复逐步输出而不是结束后一次显示。
 - [ ] 用代表性的 PDF、DOCX 或 PPTX 实测导入和素材预览，记录导入期间的内存、swap 活动与磁盘增长。
-- [ ] 重启服务后，课程、学习进度、素材与模型配置仍可使用。
+- [x] 重启服务后，课程、学习进度、素材与模型配置仍可使用。（已验收：`systemctl restart` 前后数据不变，健康检查仍 200。）
 - [ ] 完成一次异地备份和独立目录恢复演练。停服备份时保留完整持久化数据；在线备份时通过 SQLite Backup API 获取一致的数据库快照，并协调素材与密钥的备份时点。SQLite 使用 WAL 模式，运行时不要只复制 `.db` 文件。
 
 项目当前边界和本地启动方式见 [README](../README.md)。
@@ -63,3 +63,37 @@ AI 推理通过外部 OpenAI 兼容 API 完成，此方案不在服务器部署�
 | Host key | `SHA256:AzIWwoV7FkgVHJNLyEl+viLhwOxW31770rNfptDwhc0` |
 | Web Basic（nginx） | `admin` / 密码 **`Wen1234567`**（2026-10-16 改过；旧 `Wen12345` 已 401） |
 | 本机工具 | `e:\stock_analysis\.deploy\plink.exe` / `pscp.exe`（均带 `-hostkey ... -batch`） |
+
+## 6. 实施记录（2026-12-02 已上线）
+
+| 项 | 实际值 |
+| --- | --- |
+| 访问入口 | `http://101.96.208.101:8099`（nginx，当前**未启用** Basic Auth） |
+| nginx 站点 | `/etc/nginx/conf.d/mastery-lab.conf`：静态 dist + `/api`、`/docs`、`/redoc`、`/openapi.json` 反代 `127.0.0.1:8000`，关闭缓冲以支持流式 |
+| 后端服务 | `mastery-lab.service`（`User=mastery`，uvicorn 单 worker，`Restart=always`，`ProtectSystem=full`，enabled） |
+| 代码与产物 | `/opt/mastery-lab/apps/api`（含 `.venv`，Python 3.12.3）、`/opt/mastery-lab/apps/web/dist` |
+| 持久化数据 | `/var/lib/mastery-lab`（`mastery:mastery 750`，SQLite WAL + courses/materials/uploads/secrets） |
+| CI | Jenkins 任务 `mastery-lab`（freestyle，`*/main`，保留最近 10 次构建） |
+
+**访问控制现状**：按需求关闭了 nginx Basic Auth（`mastery-lab.conf` 里 `auth_basic` 两行已注释，配置备份在 `/etc/nginx/conf.d/mastery-lab.conf.bak_basicauth`），原因是浏览器 Basic Auth 弹窗体验差。后续在应用内做登录；**在登录完成前，站点与全部 API 对公网可读写**（可改模型配置、导入教材），如担心被扫描可先恢复 Basic Auth 或把安全组来源限制为本机 IP。
+
+**端口放行需要两处**：火山引擎安全组入方向 TCP `8099`，以及服务器本机 `ufw`（默认 `deny incoming`）。已执行 `ufw allow 8099/tcp comment 'Mastery Lab'`，缺任一层都会表现为 `ERR_CONNECTION_TIMED_OUT`。
+
+**Jenkins 构建步骤**（分支 `main`）：
+
+1. `apps/web`：按需 `npm install -g pnpm@10` → `pnpm install --frozen-lockfile` → `pnpm run build`（含 `vue-tsc --noEmit`）。
+2. `apps/api`：`python3 -m venv` → `pip install -r requirements.txt`。
+3. `rsync` 代码与 `dist` 到 `/opt/mastery-lab`，修正属主与权限。
+4. `systemctl restart mastery-lab`，最多等 40 秒健康检查。
+5. 站点与健康接口自检。
+
+已知环境坑（已固化进任务脚本）：服务器默认 pip 源 `mirrors.ivolces.com` 缺 `Pillow==13.0.0`（改用清华镜像，官方 PyPI 在服务器上会挂住）；服务器无 `pnpm`（锁文件为 v9）。
+
+**已验证**：前端构建通过；后端依赖按锁定版本安装；服务 `active`（RSS ≈110 MB，单进程）；`/api/v1/health` 返回 `status:"ok"`、`secretScheme:"fernet-local-key"`；SQLite WAL、25 张表、`schema_version=12`；深链 `/`、`/settings`、`/dashboard`、`/courses/<uuid>` 均 200；静态资源 200；`8000` 仅监听回环；重启后数据与健康状态不变；Jenkins 构建 #1 `Finished: SUCCESS`。
+
+**仍未完成**：
+
+1. 应用内登录/鉴权（当前公网无鉴权）。
+2. 模型配置需在服务器重新填写（Linux 用 Fernet，Windows DPAPI 密文无法解密），当前模型列表为空。
+3. 真实模型连接、流式教学、教材导入未验收。
+4. 异地备份与恢复演练未执行。

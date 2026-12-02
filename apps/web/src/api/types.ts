@@ -8,18 +8,18 @@ export interface HealthPayload {
   database: {
     ok: boolean
     engine: string
-    path: string
+    path?: string
   }
   paths: {
-    dataDir: string
-    uploadsDir: string
+    dataDir?: string
+    uploadsDir?: string
   }
   security: {
     secretScheme: string
   }
   runtime: {
-    python: string
-    platform: string
+    python?: string
+    platform?: string
   }
 }
 

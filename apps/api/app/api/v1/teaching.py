@@ -5,19 +5,21 @@ import logging
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Request
+from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from ...core.config import settings
 from ...core.response import ApiResponse, AppError, ConflictError, ValidationError, success
-from ...db import SessionLocal
+from ...db import tenant_session
 from ...db.models import ChatMessage, TeachingEvaluation, TeachingEvent, TeachingOperation, TeachingProgress
+from ...db.models import User
 from ...schemas.teaching import TeachingAction
 from ...services import activities, activity_protocol, classroom_service, stream_registry, teaching_pipeline, teaching_protocol
 from ...services.llm_client import LLMStreamError, stream_chat
 from ...services.teaching_state import TeachingStateMachine, iso
 from .classroom import SSE_HEADERS, _sse
+from .auth import require_current_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/classroom/sessions/{session_id}/teaching", tags=["teaching"])
@@ -25,22 +27,25 @@ SessionId = Annotated[int, Path(gt=0)]
 
 
 @router.get("")
-def get_teaching(session_id: SessionId):
-    with SessionLocal() as db:
+def get_teaching(session_id: SessionId, user: User = Depends(require_current_user)):
+    owner_id = user.id
+    with tenant_session(owner_id) as db:
         machine = TeachingStateMachine(db)
         return success(machine.view(machine.ensure(session_id)))
 
 
 @router.get("/activities")
-def get_activities(session_id: SessionId):
-    with SessionLocal() as db:
+def get_activities(session_id: SessionId, user: User = Depends(require_current_user)):
+    owner_id = user.id
+    with tenant_session(owner_id) as db:
         classroom_service.get_session_row(db, session_id)
         return success(activities.history_payload(db, session_id))
 
 
 @router.get("/events")
-def get_events(session_id: SessionId):
-    with SessionLocal() as db:
+def get_events(session_id: SessionId, user: User = Depends(require_current_user)):
+    owner_id = user.id
+    with tenant_session(owner_id) as db:
         classroom_service.get_session_row(db, session_id)
         events = db.scalars(select(TeachingEvent).where(TeachingEvent.session_id == session_id).order_by(TeachingEvent.id)).all()
         evaluations = db.execute(select(TeachingEvaluation, TeachingOperation).join(TeachingOperation, TeachingEvaluation.operation_id == TeachingOperation.id)
@@ -59,8 +64,9 @@ def get_events(session_id: SessionId):
 
 
 @router.post("/control")
-async def control(session_id: SessionId, payload: TeachingAction):
-    with SessionLocal() as db:
+async def control(session_id: SessionId, payload: TeachingAction, user: User = Depends(require_current_user)):
+    owner_id = user.id
+    with tenant_session(owner_id) as db:
         result = TeachingStateMachine(db).control(session_id, payload)
     if payload.action == "PAUSE":
         await stream_registry.cancel(session_id)
@@ -68,8 +74,9 @@ async def control(session_id: SessionId, payload: TeachingAction):
 
 
 @router.post("/actions")
-async def action(session_id: SessionId, payload: TeachingAction, request: Request):
-    with SessionLocal() as db:
+async def action(session_id: SessionId, payload: TeachingAction, request: Request, user: User = Depends(require_current_user)):
+    owner_id = user.id
+    with tenant_session(owner_id) as db:
         machine = TeachingStateMachine(db)
         machine.ensure(session_id)
         previous = machine.lookup(session_id, payload)
@@ -86,7 +93,7 @@ async def action(session_id: SessionId, payload: TeachingAction, request: Reques
         raise ConflictError("当前会话仍有生成任务，请等待或暂停")
     operation_id = None
     try:
-        with SessionLocal() as db:
+        with tenant_session(owner_id) as db:
             machine = TeachingStateMachine(db)
             row = classroom_service.get_session_row(db, session_id)
             model = classroom_service.resolve_model(db, row.model_config_id)
@@ -108,17 +115,17 @@ async def action(session_id: SessionId, payload: TeachingAction, request: Reques
                     "NONE",
                 ):
                     return StreamingResponse(
-                        deterministic_stream(session_id, operation.id, payload.content, event),
+                        deterministic_stream(session_id, operation.id, payload.content, event, owner_id),
                         media_type="text/event-stream",
                         headers=SSE_HEADERS,
                     )
             messages = teaching_protocol.build_messages(db, row, progress, operation, payload.content)
-            prepared = {"operation_id": operation.id, "assistant_id": operation.assistant_message_id, "kind": operation.kind,
+            prepared = {"owner_id": owner_id, "operation_id": operation.id, "assistant_id": operation.assistant_message_id, "kind": operation.kind,
                 "model_name": model.model_name, "base_url": model.base_url, "api_key": key, "messages": messages, "teaching": machine.view(progress)}
     except BaseException as error:
         try:
             if operation_id is not None:
-                with SessionLocal() as db:
+                with tenant_session(owner_id) as db:
                     TeachingStateMachine(db).fail(operation_id, "教学准备失败，本阶段未完成，请重试。", interrupted=isinstance(error, asyncio.CancelledError))
         finally:
             await asyncio.shield(stream_registry.unregister(session_id, event))
@@ -126,10 +133,10 @@ async def action(session_id: SessionId, payload: TeachingAction, request: Reques
     return StreamingResponse(event_stream(session_id, prepared, event, request), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-async def deterministic_stream(session_id, operation_id, content, event):
+async def deterministic_stream(session_id, operation_id, content, event, owner_id):
     """P1.7-B：标准答案类活动的服务端确定性评价（不调用模型）。"""
     try:
-        with SessionLocal() as db:
+        with tenant_session(owner_id) as db:
             machine = TeachingStateMachine(db)
             operation = db.get(TeachingOperation, operation_id)
             if operation is None or operation.status != "active":
@@ -174,7 +181,7 @@ async def deterministic_stream(session_id, operation_id, content, event):
     except Exception as error:  # noqa: BLE001 - 统一转成 SSE error，保持原状态
         safe = error.message if isinstance(error, AppError) else "服务端评价失败，本阶段未推进，请重试"
         try:
-            with SessionLocal() as db:
+            with tenant_session(owner_id) as db:
                 TeachingStateMachine(db).fail(operation_id, safe)
         except Exception:
             logger.error("服务端评价失败状态未保存：operation=%s", operation_id)
@@ -184,6 +191,7 @@ async def deterministic_stream(session_id, operation_id, content, event):
 
 
 async def event_stream(session_id, prepared, event, request):
+    owner_id = prepared["owner_id"]
     parts = []
     structured = prepared["kind"] in ("task", "evaluation")
     last_flush = time.monotonic()
@@ -199,7 +207,7 @@ async def event_stream(session_id, prepared, event, request):
                 if not structured:
                     yield _sse("delta", {"text": delta})
                     if time.monotonic() - last_flush >= 1.2:
-                        with SessionLocal() as db:
+                        with tenant_session(owner_id) as db:
                             message = db.get(ChatMessage, prepared["assistant_id"])
                             message.content = ''.join(parts)
                             db.commit()
@@ -209,7 +217,7 @@ async def event_stream(session_id, prepared, event, request):
         text = ''.join(parts)
         if not text.strip():
             raise ValidationError("模型没有返回内容，请重试")
-        with SessionLocal() as db:
+        with tenant_session(owner_id) as db:
             operation = db.get(TeachingOperation, prepared["operation_id"])
             parsed = None
             if structured:
@@ -224,10 +232,10 @@ async def event_stream(session_id, prepared, event, request):
         yield _sse("done", {"sessionId": session_id, "messageId": output["id"], "status": "completed", "message": output, "teaching": teaching})
     except asyncio.CancelledError:
         if not persisted:
-            with SessionLocal() as db:
+            with tenant_session(owner_id) as db:
                 TeachingStateMachine(db).fail(prepared["operation_id"], "生成已中断，本阶段未推进。", '' if structured else ''.join(parts), interrupted=True)
         if not await request.is_disconnected():
-            with SessionLocal() as db:
+            with tenant_session(owner_id) as db:
                 machine = TeachingStateMachine(db)
                 message = db.get(ChatMessage, prepared["assistant_id"])
                 yield _sse("done", {"sessionId": session_id, "messageId": message.id, "status": message.status,
@@ -235,7 +243,7 @@ async def event_stream(session_id, prepared, event, request):
     except Exception as error:
         safe = error.message if isinstance(error, AppError) else str(error) if isinstance(error, LLMStreamError) else "教学保存或生成失败，阶段未推进，请重试"
         try:
-            with SessionLocal() as db:
+            with tenant_session(owner_id) as db:
                 TeachingStateMachine(db).fail(prepared["operation_id"], safe, '' if structured else ''.join(parts))
         except Exception:
             logger.error("教学失败状态暂未保存：operation=%s", prepared["operation_id"])

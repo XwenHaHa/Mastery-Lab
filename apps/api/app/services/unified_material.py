@@ -356,6 +356,7 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
 
     document_key = _stable_id(unified.document_key, str(course.id))
     document = MaterialDocument(
+        owner_id=course.owner_id,
         course_id=course.id,
         document_key=document_key,
         schema_version=unified.schema_version,
@@ -389,6 +390,7 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
                 valid_points = []
         primary_point = valid_points[0] if valid_points else None
         node = MaterialNode(
+            owner_id=document.owner_id,
             document_id=document.id,
             node_key=source_node.node_key[:128],
             parent_node_id=parent_id,
@@ -414,6 +416,7 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
                 source_location=source_node.source_location,
             )
             session.add(DiagramRecord(
+                owner_id=document.owner_id,
                 course_id=course.id, document_id=document.id, node_id=node.id,
                 source_asset_id=source_node.asset_id, diagram_type=diagram["diagram_type"],
                 source_type=unified.source_type, title=source_node.source_location.get("heading_path", [""])[-1] if source_node.source_location.get("heading_path") else "",
@@ -435,6 +438,7 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
                 )]
         for formula in formulas:
             session.add(FormulaContentRecord(
+                owner_id=document.owner_id,
                 document_id=document.id,
                 node_id=node.id,
                 source_asset_id=source_node.asset_id,
@@ -455,7 +459,7 @@ def _save_document(session, course, unified: UnifiedMaterialDocument) -> Any:
                 parser_version=formula.parser_version,
             ))
         for point_id in valid_points:
-            session.add(MaterialNodePoint(node_id=node.id, knowledge_point_id=point_id))
+            session.add(MaterialNodePoint(owner_id=document.owner_id, node_id=node.id, knowledge_point_id=point_id))
     session.flush()
     return document
 
@@ -528,6 +532,7 @@ def ensure_diagram_records(session) -> int:
             continue
         heading = location.get("heading_path") or []
         session.add(DiagramRecord(
+            owner_id=document.owner_id,
             course_id=document.course_id, document_id=document.id, node_id=node.id, source_asset_id=node.asset_id,
             diagram_type=diagram["diagram_type"], source_type=document.source_type,
             title=str(heading[-1]) if heading else "", content_hash=diagram["content_hash"],
@@ -573,6 +578,7 @@ def ensure_formula_records(session) -> int:
                 )]
         for formula in formulas:
             session.add(FormulaContentRecord(
+                owner_id=document.owner_id,
                 document_id=document.id, node_id=node.id, source_asset_id=node.asset_id,
                 source_type=formula.source_type, original_content=formula.original_content,
                 latex=formula.latex, mathml=formula.mathml, plain_text=formula.plain_text,

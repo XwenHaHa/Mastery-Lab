@@ -23,16 +23,58 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class ModelConfig(Base):
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(254), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    csrf_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class LoginThrottle(Base):
+    __tablename__ = "login_throttles"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TenantOwned:
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+
+
+class ModelConfig(TenantOwned, Base):
     """一条 OpenAI 兼容 API 的模型接入配置。
 
     api_key_cipher 只存密文；新写入的 api_key_hint 为固定掩码，不含密钥字符。
     """
 
     __tablename__ = "model_configs"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "name", name="uq_model_configs_owner_name"),
+        Index("uq_model_configs_owner_default", "owner_id", unique=True, sqlite_where=text("is_default = 1")),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
     base_url: Mapped[str] = mapped_column(String(500), nullable=False)
     model_name: Mapped[str] = mapped_column(String(160), nullable=False)
 
@@ -67,7 +109,7 @@ class AppSetting(Base):
     )
 
 
-class Course(Base):
+class Course(TenantOwned, Base):
     """一门课程（P1.1 教材导入产物，P1.2 增加学习统计字段）。
 
     status='draft'  ：解析得到的建议结构，只出现在导入流程里，不进课程中心；
@@ -113,7 +155,7 @@ class Course(Base):
     )
 
 
-class Chapter(Base):
+class Chapter(TenantOwned, Base):
     __tablename__ = "chapters"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -139,7 +181,7 @@ class Chapter(Base):
     )
 
 
-class KnowledgePoint(Base):
+class KnowledgePoint(TenantOwned, Base):
     __tablename__ = "knowledge_points"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -171,7 +213,7 @@ class KnowledgePoint(Base):
     chapter: Mapped[Chapter] = relationship(back_populates="knowledge_points")
 
 
-class LearningSession(Base):
+class LearningSession(TenantOwned, Base):
     """某个知识点上的一次学习会话（P1.3）。
 
     一个知识点对应一条会话，重新进入教室时复用它，因此历史对话不会丢。
@@ -209,7 +251,7 @@ class LearningSession(Base):
     )
 
 
-class ChatMessage(Base):
+class ChatMessage(TenantOwned, Base):
     """会话里的一条消息。
 
     role 只存 user / assistant；system 提示词每次请求时重新组装，不落库。
@@ -236,7 +278,7 @@ class ChatMessage(Base):
     session: Mapped[LearningSession] = relationship(back_populates="messages")
 
 
-class TeachingProgress(Base):
+class TeachingProgress(TenantOwned, Base):
     __tablename__ = "teaching_progress"
 
     session_id: Mapped[int] = mapped_column(ForeignKey("learning_sessions.id", ondelete="CASCADE"), primary_key=True)
@@ -270,7 +312,7 @@ class TeachingProgress(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class TeachingOperation(Base):
+class TeachingOperation(TenantOwned, Base):
     __tablename__ = "teaching_operations"
     __table_args__ = (UniqueConstraint("session_id", "request_id", name="uq_teaching_request"),)
 
@@ -292,7 +334,7 @@ class TeachingOperation(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class TeachingEvent(Base):
+class TeachingEvent(TenantOwned, Base):
     __tablename__ = "teaching_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -306,7 +348,7 @@ class TeachingEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class TeachingEvaluation(Base):
+class TeachingEvaluation(TenantOwned, Base):
     __tablename__ = "teaching_evaluations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -319,7 +361,7 @@ class TeachingEvaluation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class Material(Base):
+class Material(TenantOwned, Base):
     """课程素材（P1.6-G）：图片、音频、视频。
 
     文件落盘在 data/materials/<course_id>/ 下，数据库只保存服务端生成的相对路径。
@@ -343,7 +385,7 @@ class Material(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class MaterialDocument(Base):
+class MaterialDocument(TenantOwned, Base):
     """Versioned canonical document projection for one course-owned source."""
 
     __tablename__ = "material_documents"
@@ -373,7 +415,7 @@ class MaterialDocument(Base):
     )
 
 
-class MaterialNode(Base):
+class MaterialNode(TenantOwned, Base):
     """Ordered, typed source node; full format-specific payload remains intact."""
 
     __tablename__ = "material_nodes"
@@ -406,7 +448,7 @@ class MaterialNode(Base):
     point_links: Mapped[list["MaterialNodePoint"]] = relationship(back_populates="node", cascade="all, delete-orphan", lazy="selectin")
 
 
-class MaterialNodePoint(Base):
+class MaterialNodePoint(TenantOwned, Base):
     """Many-to-many source-block mapping for points spanning the same source node."""
 
     __tablename__ = "material_node_points"
@@ -417,7 +459,7 @@ class MaterialNodePoint(Base):
     node: Mapped[MaterialNode] = relationship(back_populates="point_links")
 
 
-class DiagramRecord(Base):
+class DiagramRecord(TenantOwned, Base):
     """Versioned diagram structure extracted from a canonical source node."""
 
     __tablename__ = "diagrams"
@@ -439,7 +481,7 @@ class DiagramRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class FormulaContentRecord(Base):
+class FormulaContentRecord(TenantOwned, Base):
     """Versioned formula extraction linked to its canonical source node."""
 
     __tablename__ = "formula_contents"
@@ -471,7 +513,7 @@ class FormulaContentRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class TeachingActivityInstance(Base):
+class TeachingActivityInstance(TenantOwned, Base):
     """一次教学活动的实例（P1.6-B，只写不读）。
 
     与 `learning_activities` 不同：后者表示一次学习计时；
@@ -521,7 +563,7 @@ class TeachingActivityInstance(Base):
     )
 
 
-class LearningActivity(Base):
+class LearningActivity(TenantOwned, Base):
     """一次可统计的学习活动（P1.5）。
 
     有效时长只来自客户端心跳累计的 active_seconds，而不是「页面打开到关闭」的墙钟时间。
@@ -573,7 +615,7 @@ class LearningActivity(Base):
     )
 
 
-class MasteryHistory(Base):
+class MasteryHistory(TenantOwned, Base):
     """知识点掌握状态的变化历史（P1.5），只由教学证据写入。"""
 
     __tablename__ = "mastery_history"
@@ -604,7 +646,7 @@ class MasteryHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow, index=True)
 
 
-class MistakeRecord(Base):
+class MistakeRecord(TenantOwned, Base):
     """错题 / 薄弱点（P1.5）。同一知识点重复出现的相同错误归并到一条记录。"""
 
     __tablename__ = "mistake_records"
@@ -645,7 +687,7 @@ class MistakeRecord(Base):
     )
 
 
-class MistakeOccurrence(Base):
+class MistakeOccurrence(TenantOwned, Base):
     """错题每次发生的历史明细，归并后仍可逐次追溯。"""
 
     __tablename__ = "mistake_occurrences"
@@ -668,7 +710,7 @@ class MistakeOccurrence(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class LearningBreakpoint(Base):
+class LearningBreakpoint(TenantOwned, Base):
     """断点续学快照（P1.5）。每个学习会话一条，与 teaching_progress 互为补充。"""
 
     __tablename__ = "learning_breakpoints"
@@ -716,7 +758,7 @@ class LearningBreakpoint(Base):
     )
 
 
-class LearningEvent(Base):
+class LearningEvent(TenantOwned, Base):
     """学习活动层面的关键事件；阶段迁移与评价仍以 teaching_events / teaching_evaluations 为准。"""
 
     __tablename__ = "learning_events"
@@ -737,7 +779,7 @@ class LearningEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow, index=True)
 
 
-class VisionAnalysis(Base):
+class VisionAnalysis(TenantOwned, Base):
     __tablename__ = "vision_analyses"
     __table_args__ = (Index("ix_vision_analyses_cache_key", "cache_key"),)
 

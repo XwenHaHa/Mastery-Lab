@@ -225,6 +225,7 @@ def test_legacy_document_migration_is_idempotent_and_keeps_learning_rows(client,
     ensure_unified_documents(db)
     ensure_unified_documents(db)
     document = db.query(MaterialDocument).filter_by(course_id=course_id).one()
+    assert document.owner_id == db.info["owner_id"]
     nodes = db.query(MaterialNode).filter_by(document_id=document.id).all()
     assert document.parser_version == "legacy-v1"
     assert any(node.knowledge_point_id == point_id and node.text_content == "retained body" for node in nodes)

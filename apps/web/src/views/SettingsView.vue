@@ -22,9 +22,9 @@ const schemeText = computed(() => {
 })
 
 const rows = computed(() => [
-  { label: '数据目录', value: system.health?.paths.dataDir ?? '—' },
-  { label: '数据库文件', value: system.health?.database.path ?? '—' },
-  { label: '上传目录', value: system.health?.paths.uploadsDir ?? '—' },
+  { label: '数据目录', value: system.health?.paths.dataDir ?? '受保护' },
+  { label: '数据库文件', value: system.health?.database.path ?? '受保护' },
+  { label: '上传目录', value: system.health?.paths.uploadsDir ?? '受保护' },
   { label: '密钥保护方式', value: schemeText.value },
 ])
 
@@ -46,9 +46,9 @@ function openDocs(): void {
     <div class="ml-page-head">
       <div>
         <h2 class="ml-page-title">设置</h2>
-        <p class="ml-page-desc">
-          这里只放本机层面的偏好与信息。所有数据留在你自己的磁盘上，不会上传到任何服务器；
-          模型请求发往你在「模型配置」里填写的那个接口地址。
+      <p class="ml-page-desc">
+          这里管理你的偏好与运行信息。课程、教材和学习记录归当前账号所有；
+          模型请求发往你在「模型配置」里填写的接口地址。
         </p>
       </div>
       <el-button :icon="Refresh" :loading="system.loading" @click="system.refresh()">重新检测</el-button>

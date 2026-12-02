@@ -21,18 +21,57 @@ def client():
     from fastapi.testclient import TestClient
 
     from app.main import app
+    from app.db import SessionLocal
+    from app.db.models import User
+    from app.services.auth import create_initial_admin
+
+    with TestClient(app) as test_client:
+        with SessionLocal() as session:
+            user = session.query(User).filter_by(email="test-admin@example.test").one_or_none()
+            if user is None:
+                create_initial_admin(session, "test-admin@example.test", "mastery-test-admin-2026")
+        response = test_client.post("/api/v1/auth/login", json={
+            "email": "test-admin@example.test",
+            "password": "mastery-test-admin-2026",
+        })
+        assert response.status_code == 200, response.text
+        test_client.headers["X-CSRF-Token"] = response.json()["data"]["csrfToken"]
+        yield test_client
+
+
+@pytest.fixture()
+def guest_client():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
 
     with TestClient(app) as test_client:
         yield test_client
 
 
+@pytest.fixture(autouse=True)
+def reset_test_account_session(client):
+    response = client.post("/api/v1/auth/login", json={
+        "email": "test-admin@example.test",
+        "password": "mastery-test-admin-2026",
+    })
+    assert response.status_code == 200, response.text
+    client.headers["X-CSRF-Token"] = response.json()["data"]["csrfToken"]
+
+
 @pytest.fixture()
 def db():
     from app.db import SessionLocal, init_db
+    from app.db.models import User
+    from app.services.auth import create_initial_admin
 
     init_db()
     session = SessionLocal()
     try:
+        user = session.query(User).filter_by(email="test-admin@example.test").one_or_none()
+        if user is None:
+            user = create_initial_admin(session, "test-admin@example.test", "mastery-test-admin-2026")
+        session.info["owner_id"] = user.id
         yield session
     finally:
         session.close()

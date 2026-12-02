@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from ...core.config import settings
 from ...core.response import ApiResponse, ConflictError, ValidationError, success
-from ...db import SessionLocal
+from ...db import SessionLocal, tenant_session
 from ...db.models import ChatMessage, LearningSession, TeachingProgress
 from ...schemas.classroom import (
     ChatMessageOut,
@@ -62,6 +62,7 @@ def _sse(event: str, data: dict) -> str:
 @dataclass(slots=True)
 class PreparedStream:
     session_id: int
+    owner_id: int
     assistant_id: int
     base_url: str
     model_name: str
@@ -69,9 +70,9 @@ class PreparedStream:
     messages: list[dict[str, str]] = field(repr=False)
 
 
-def _prepare_stream(session_id: int, *, content: str | None = None, regenerate: bool = False) -> PreparedStream:
+def _prepare_stream(session_id: int, owner_id: int, *, content: str | None = None, regenerate: bool = False) -> PreparedStream:
     """校验模型与归属，创建助手占位消息，返回调用模型所需的最小信息。"""
-    with SessionLocal() as db:
+    with tenant_session(owner_id) as db:
         row = classroom_service.get_session_row(db, session_id)
         if db.get(TeachingProgress, session_id) is not None:
             raise ConflictError("本会话已启用教学流程，请通过教学操作提问或重试，以保留学习证据")
@@ -94,6 +95,7 @@ def _prepare_stream(session_id: int, *, content: str | None = None, regenerate: 
         db.commit()
         return PreparedStream(
             session_id=session_id,
+            owner_id=owner_id,
             assistant_id=assistant.id,
             base_url=model.base_url,
             model_name=model.model_name,
@@ -118,7 +120,7 @@ def _start_response(prepared: PreparedStream, event: asyncio.Event, request: Req
 
 
 async def _event_stream(prepared: PreparedStream, event: asyncio.Event, request: Request):
-    db = SessionLocal()
+    db = tenant_session(prepared.owner_id)
     assistant: ChatMessage | None = db.get(ChatMessage, prepared.assistant_id)
     row: LearningSession | None = db.get(LearningSession, prepared.session_id)
     parts: list[str] = []
@@ -291,9 +293,10 @@ async def stop_stream(session_id: SessionId, session: Session = Depends(db_sessi
 
 @router.post("/sessions/{session_id}/start", summary="进入知识点后主动开始教学（SSE）")
 async def start_teaching(session_id: SessionId, request: Request) -> StreamingResponse:
+    owner_id = request.state.current_user.id
     event = await _register_or_conflict(session_id)
     try:
-        with SessionLocal() as db:
+        with tenant_session(owner_id) as db:
             row = classroom_service.get_session_row(db, session_id)
             existing = db.scalars(
                 select(ChatMessage.id).where(
@@ -303,7 +306,7 @@ async def start_teaching(session_id: SessionId, request: Request) -> StreamingRe
             ).first()
             if existing is not None:
                 raise ConflictError("这个知识点已经有教学对话，请直接提问或重新生成")
-        prepared = _prepare_stream(session_id)
+        prepared = _prepare_stream(session_id, owner_id)
     except BaseException:
         await stream_registry.unregister(session_id, event)
         raise
@@ -312,9 +315,10 @@ async def start_teaching(session_id: SessionId, request: Request) -> StreamingRe
 
 @router.post("/sessions/{session_id}/messages", summary="发送问题并流式获取回答（SSE）")
 async def send_message(session_id: SessionId, payload: MessageCreateRequest, request: Request) -> StreamingResponse:
+    owner_id = request.state.current_user.id
     event = await _register_or_conflict(session_id)
     try:
-        prepared = _prepare_stream(session_id, content=payload.content)
+        prepared = _prepare_stream(session_id, owner_id, content=payload.content)
     except BaseException:
         await stream_registry.unregister(session_id, event)
         raise
@@ -323,9 +327,10 @@ async def send_message(session_id: SessionId, payload: MessageCreateRequest, req
 
 @router.post("/sessions/{session_id}/regenerate", summary="重新生成最后一条回答（SSE）")
 async def regenerate(session_id: SessionId, request: Request) -> StreamingResponse:
+    owner_id = request.state.current_user.id
     event = await _register_or_conflict(session_id)
     try:
-        prepared = _prepare_stream(session_id, regenerate=True)
+        prepared = _prepare_stream(session_id, owner_id, regenerate=True)
     except BaseException:
         await stream_registry.unregister(session_id, event)
         raise

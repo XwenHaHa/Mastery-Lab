@@ -15,7 +15,7 @@ import {
 } from '@element-plus/icons-vue'
 
 import { classroomApi, courseLibraryApi, learningApi, modelApi } from '@/api'
-import { ApiError, apiBase } from '@/api/client'
+import { ApiError, apiBase, getCsrfHeaders } from '@/api/client'
 import { streamClassroom } from '@/api/classroomStream'
 import type {
   BreakpointState,
@@ -303,7 +303,8 @@ function saveOnExit(): void {
     try {
       void fetch(`${apiBase}/learning/sessions/${sid}/breakpoint`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', ...getCsrfHeaders() },
         body,
         keepalive: true,
       })
@@ -315,7 +316,8 @@ function saveOnExit(): void {
     try {
       void fetch(`${apiBase}/learning/activities/${activityId}/finish`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', ...getCsrfHeaders() },
         body: JSON.stringify({ result: 'finished', reason: 'browser_closed' }),
         keepalive: true,
       })

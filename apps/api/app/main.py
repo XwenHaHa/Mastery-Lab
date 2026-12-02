@@ -22,7 +22,7 @@ from .core.response import ApiResponse, AppError, success
 from .db import SessionLocal, init_db
 from .db.models import AppSetting
 
-SCHEMA_VERSION = "12"
+SCHEMA_VERSION = "13"
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -69,7 +69,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         description="Mastery Lab 本地 API：模型配置、教材导入、课程管理和 AI 学习教室（P1.3）。",
         docs_url="/docs",
-        redoc_url="/redoc",
+        redoc_url=None,
         openapi_url="/openapi.json",
         lifespan=lifespan,
     )
@@ -90,6 +90,17 @@ def create_app() -> FastAPI:
         # 只记录方法、路径、状态码和耗时，绝不记录请求体（可能含密钥）
         logger.info("%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
         return response
+
+    @app.middleware("http")
+    async def protect_api_documentation(request: Request, call_next):
+        if request.url.path in {"/docs", "/redoc", "/openapi.json"}:
+            from .api.v1.auth import find_session
+
+            with SessionLocal() as session:
+                auth = find_session(session, request.cookies.get(settings.auth_cookie_name))
+            if auth is None or auth[1].role != "admin":
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        return await call_next(request)
 
     # ---- 统一错误响应 ----
     @app.exception_handler(AppError)

@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { Close, Cpu, DataBoard, Menu, Moon, Notebook, Reading, Setting, Sunny, Warning } from '@element-plus/icons-vue'
+import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { Close, Cpu, DataBoard, Menu, Moon, Notebook, Reading, Setting, Sunny, User, Warning } from '@element-plus/icons-vue'
 
 import { useSystemStore } from '@/stores/system'
 import { useThemeStore } from '@/stores/theme'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const mobileNavOpen = ref(false)
 const system = useSystemStore()
 const theme = useThemeStore()
+const auth = useAuthStore()
+const router = useRouter()
 
 const navGroups = [
   {
@@ -26,6 +30,7 @@ const navGroups = [
     items: [
       { name: 'models', label: '模型配置', icon: Cpu, to: { name: 'models' } },
       { name: 'settings', label: '设置', icon: Setting, to: { name: 'settings' } },
+      { name: 'admin-users', label: '用户管理', icon: User, to: { name: 'admin-users' } },
     ],
   },
 ]
@@ -57,6 +62,15 @@ onBeforeUnmount(() => {
 function toggleTheme(): void {
   theme.setMode(theme.isDark ? 'light' : 'dark')
 }
+
+async function logout(): Promise<void> {
+  try {
+    await auth.logout()
+    await router.replace({ name: 'login' })
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '退出登录失败')
+  }
+}
 </script>
 
 <template>
@@ -77,17 +91,18 @@ function toggleTheme(): void {
       <nav class="nav">
         <div v-for="group in navGroups" :key="group.label" class="nav-group">
           <p class="nav-label">{{ group.label }}</p>
-          <RouterLink
-            v-for="item in group.items"
-            :key="item.name"
-            :to="item.to"
-            class="nav-item"
-            :class="['nav-item', { 'is-active': activeName === item.name }]"
-            :aria-current="activeName === item.name ? 'page' : undefined"
-          >
-            <el-icon :size="16"><component :is="item.icon" /></el-icon>
-            <span>{{ item.label }}</span>
-          </RouterLink>
+          <template v-for="item in group.items" :key="item.name">
+            <RouterLink
+              v-if="item.name !== 'admin-users' || auth.isAdmin"
+              :to="item.to"
+              class="nav-item"
+              :class="['nav-item', { 'is-active': activeName === item.name }]"
+              :aria-current="activeName === item.name ? 'page' : undefined"
+            >
+              <el-icon :size="16"><component :is="item.icon" /></el-icon>
+              <span>{{ item.label }}</span>
+            </RouterLink>
+          </template>
         </div>
       </nav>
 
@@ -96,7 +111,7 @@ function toggleTheme(): void {
           <span class="status-dot" :class="{ ok: system.online, error: !system.online && !system.loading }" />
           <span class="status-text">{{ system.online ? '学习服务已连接' : system.loading ? '正在连接学习服务' : '学习服务未连接' }}</span>
         </div>
-        <p class="foot-note">学习内容只保存在本机</p>
+        <p class="foot-note">你的学习空间仅对本账号开放</p>
       </div>
     </aside>
 
@@ -110,6 +125,8 @@ function toggleTheme(): void {
           <h1 class="topbar-title">{{ pageTitle }}</h1>
         </div>
         <div class="topbar-right">
+          <span class="account-email">{{ auth.user?.email }}</span>
+          <button class="logout-button" type="button" @click="logout">退出</button>
           <button class="icon-button" type="button" :title="theme.isDark ? '切换到浅色主题' : '切换到深色主题'" @click="toggleTheme">
             <el-icon :size="15"><Moon v-if="!theme.isDark" /><Sunny v-else /></el-icon>
           </button>
@@ -328,6 +345,31 @@ function toggleTheme(): void {
   gap: 6px;
 }
 
+.account-email {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--ml-text-3);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logout-button {
+  padding: 6px 9px;
+  color: var(--ml-text-2);
+  border: 1px solid var(--ml-border);
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.logout-button:hover {
+  color: var(--ml-text);
+  border-color: var(--ml-border-strong);
+  background: var(--ml-surface-2);
+}
+
 .icon-link,
 .icon-button {
   display: inline-flex;
@@ -423,6 +465,8 @@ function toggleTheme(): void {
   .topbar-right {
     gap: 2px;
   }
+
+  .account-email { display: none; }
 
   .icon-link,
   .icon-button {

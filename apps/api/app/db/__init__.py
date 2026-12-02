@@ -6,7 +6,9 @@ import logging
 from collections.abc import Iterator
 
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy import inspect
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker, with_loader_criteria
+from sqlalchemy.sql.dml import Delete, Update
 
 from ..core.config import settings
 
@@ -38,6 +40,40 @@ def _configure_sqlite(dbapi_connection, _connection_record):  # pragma: no cover
 
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _scope_tenant_queries(execute_state) -> None:
+    owner_id = execute_state.session.info.get("owner_id")
+    if owner_id is None:
+        return
+    statement = execute_state.statement
+    if execute_state.is_select:
+        from .models import TenantOwned
+
+        execute_state.statement = statement.options(
+            with_loader_criteria(TenantOwned, lambda row: row.owner_id == owner_id, include_aliases=True)
+        )
+    elif isinstance(statement, (Update, Delete)) and "owner_id" in statement.table.c:
+        execute_state.statement = statement.where(statement.table.c.owner_id == owner_id)
+
+
+@event.listens_for(Session, "before_flush")
+def _stamp_tenant_rows(session: Session, _flush_context, _instances) -> None:
+    from .models import TenantOwned
+
+    owner_id = session.info.get("owner_id")
+    for row in session.new:
+        if isinstance(row, TenantOwned):
+            if owner_id is not None and row.owner_id not in (None, owner_id):
+                raise PermissionError("Cannot create data owned by another account")
+            if owner_id is not None:
+                row.owner_id = owner_id
+    for row in session.dirty:
+        if isinstance(row, TenantOwned) and session.is_modified(row, include_collections=False):
+            history = inspect(row).attrs.owner_id.history
+            if history.has_changes():
+                raise PermissionError("Cannot change data ownership")
 
 
 def _column_names(conn, table: str) -> set[str]:
@@ -79,6 +115,51 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
     },
 }
 
+_TENANT_TABLES = (
+    "model_configs", "courses", "chapters", "knowledge_points", "learning_sessions", "chat_messages",
+    "teaching_progress", "teaching_operations", "teaching_events", "teaching_evaluations", "materials",
+    "material_documents", "material_nodes", "material_node_points", "diagrams", "formula_contents",
+    "teaching_activity_instances", "learning_activities", "mastery_history", "mistake_records",
+    "mistake_occurrences", "learning_breakpoints", "learning_events", "vision_analyses",
+)
+
+_TENANT_OWNER_BACKFILLS = (
+    ("chapters", "courses", "course_id", "id"),
+    ("knowledge_points", "chapters", "chapter_id", "id"),
+    ("learning_sessions", "courses", "course_id", "id"),
+    ("chat_messages", "learning_sessions", "session_id", "id"),
+    ("teaching_progress", "learning_sessions", "session_id", "id"),
+    ("teaching_operations", "learning_sessions", "session_id", "id"),
+    ("teaching_events", "learning_sessions", "session_id", "id"),
+    ("teaching_evaluations", "learning_sessions", "session_id", "id"),
+    ("materials", "courses", "course_id", "id"),
+    ("material_documents", "courses", "course_id", "id"),
+    ("material_nodes", "material_documents", "document_id", "id"),
+    ("material_node_points", "material_nodes", "node_id", "id"),
+    ("diagrams", "material_documents", "document_id", "id"),
+    ("formula_contents", "material_documents", "document_id", "id"),
+    ("teaching_activity_instances", "learning_sessions", "session_id", "id"),
+    ("learning_activities", "learning_sessions", "session_id", "id"),
+    ("mastery_history", "courses", "course_id", "id"),
+    ("mistake_records", "courses", "course_id", "id"),
+    ("mistake_occurrences", "learning_sessions", "session_id", "id"),
+    ("learning_breakpoints", "learning_sessions", "session_id", "id"),
+    ("learning_events", "courses", "course_id", "id"),
+    ("vision_analyses", "materials", "material_id", "id"),
+)
+
+
+def _backfill_tenant_owners() -> None:
+    """Keep lazily generated legacy child rows inside their parent's account."""
+    with engine.begin() as conn:
+        for table, parent, foreign_key, parent_key in _TENANT_OWNER_BACKFILLS:
+            conn.execute(text(
+                f"UPDATE {table} SET owner_id=(SELECT owner_id FROM {parent} "
+                f"WHERE {parent}.{parent_key}={table}.{foreign_key}) "
+                f"WHERE owner_id IS NULL AND EXISTS (SELECT 1 FROM {parent} "
+                f"WHERE {parent}.{parent_key}={table}.{foreign_key} AND owner_id IS NOT NULL)"
+            ))
+
 # P1.2 把旧的两种状态并入四态模型（learning → in_progress，mastered → completed）。
 _STATUS_ALIASES = {"learning": "in_progress", "mastered": "completed"}
 
@@ -95,6 +176,15 @@ def _ensure_columns() -> None:
                     continue
                 conn.execute(text(ddl))
                 logger.info("增量迁移：%s 表新增列 %s", table, column)
+        for table in _TENANT_TABLES:
+            existing = _column_names(conn, table)
+            if existing and "owner_id" not in existing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE"))
+                logger.info("增量迁移：%s 表新增列 owner_id", table)
+            if existing:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_owner_id ON {table}(owner_id)"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_model_configs_owner_default ON model_configs(owner_id) WHERE is_default = 1 AND owner_id IS NOT NULL"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_model_configs_owner_default ON model_configs(owner_id) WHERE is_default = 1 AND owner_id IS NOT NULL"))
 
 
 def _migrate_learning_status() -> None:
@@ -171,6 +261,7 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_columns()
+    _migrate_model_config_name_scope()
     _migrate_learning_status()
     with engine.begin() as conn:
         conn.execute(text("UPDATE knowledge_points SET completion_source='legacy_manual' WHERE learning_status='completed' AND completion_source IS NULL"))
@@ -187,7 +278,52 @@ def init_db() -> None:
             logger.info("formula content backfill: %s formulae", formula_count)
         if diagram_count:
             logger.info("diagram structure backfill: %s diagrams", diagram_count)
+    _backfill_tenant_owners()
     logger.info("数据库就绪: %s", settings.resolved_database_url)
+
+
+def _migrate_model_config_name_scope() -> None:
+    """Replace the legacy global name constraint with per-owner uniqueness."""
+    with engine.connect() as conn:
+        indexes = conn.execute(text("PRAGMA index_list(model_configs)")).fetchall()
+        global_unique = any(
+            row[2]
+            and [column[2] for column in conn.execute(text(f"PRAGMA index_info('{row[1]}')")).fetchall()] == ["name"]
+            for row in indexes
+        )
+        if not global_unique:
+            return
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.commit()
+        try:
+            with conn.begin():
+                from .models import ModelConfig
+                from sqlalchemy import MetaData
+
+                replacement_metadata = MetaData()
+                from .models import User
+
+                User.__table__.to_metadata(replacement_metadata)
+                replacement = ModelConfig.__table__.to_metadata(replacement_metadata, name="model_configs_new")
+                replacement.indexes.clear()
+                replacement.create(bind=conn)
+                columns = [column.name for column in ModelConfig.__table__.columns]
+                existing = _column_names(conn, "model_configs")
+                selected = [name if name in existing else "NULL AS " + name for name in columns]
+                conn.execute(text("INSERT INTO model_configs_new (" + ", ".join(columns) + ") SELECT "
+                    + ", ".join(selected) + " FROM model_configs"))
+                conn.execute(text("DROP TABLE model_configs"))
+                conn.execute(text("ALTER TABLE model_configs_new RENAME TO model_configs"))
+                for index in ModelConfig.__table__.indexes:
+                    index.create(bind=conn, checkfirst=True)
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+            conn.commit()
+            raise
 
 
 def get_session() -> Iterator[Session]:
@@ -197,6 +333,12 @@ def get_session() -> Iterator[Session]:
         yield session
     finally:
         session.close()
+
+
+def tenant_session(owner_id: int) -> Session:
+    session = SessionLocal()
+    session.info["owner_id"] = owner_id
+    return session
 
 
 def check_database() -> bool:

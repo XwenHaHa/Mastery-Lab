@@ -6,7 +6,7 @@
  * 持久化、消息合并等业务逻辑留在 ClassroomView。
  */
 
-import { apiBase, ApiError } from './client'
+import { apiBase, ApiError, getCsrfHeaders } from './client'
 import type { ChatMessage, ChatStatus, TeachingState } from './types'
 
 export interface StreamMeta {
@@ -50,9 +50,11 @@ export async function streamClassroom(
   try {
     response = await fetch(`${apiBase}${path}`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
+        ...getCsrfHeaders(),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,

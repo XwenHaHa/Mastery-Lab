@@ -1,6 +1,15 @@
 /** 统一 API 客户端：解析 { code, message, data } 外壳，把错误转成可展示的 ApiError。 */
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '/api/v1'
+let csrfToken: string | null = null
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token
+}
+
+export function getCsrfHeaders(): Record<string, string> {
+  return csrfToken ? { 'X-CSRF-Token': csrfToken } : {}
+}
 
 interface Envelope<T> {
   code: number
@@ -25,12 +34,15 @@ export class ApiError extends Error {
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData
+  const method = (init.method ?? 'GET').toUpperCase()
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
+      credentials: 'same-origin',
       headers: {
         // FormData 必须让浏览器自己生成 multipart boundary。
         ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(['GET', 'HEAD', 'OPTIONS'].includes(method) ? {} : getCsrfHeaders()),
         ...(init.headers ?? {}),
       },
     })
@@ -49,6 +61,9 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   }
 
   if (!response.ok || !payload || payload.code !== 0) {
+    if (response.status === 401 && !path.startsWith('/auth/login')) {
+      window.dispatchEvent(new CustomEvent('mastery:unauthorized'))
+    }
     throw new ApiError(
       payload?.message ?? `请求失败（HTTP ${response.status}）`,
       payload?.code ?? response.status,

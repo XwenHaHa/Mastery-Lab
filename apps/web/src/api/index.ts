@@ -44,6 +44,53 @@ export const systemApi = {
   teachingMeta: () => request<TeachingMeta>('/meta/teaching'),
 }
 
+export interface AuthUser {
+  id: number
+  email: string
+  role: 'admin' | 'user'
+  isActive: boolean
+  mustChangePassword: boolean
+  createdAt: string | null
+}
+
+export interface AuthSessionPayload {
+  user: AuthUser | null
+  csrfToken: string | null
+}
+
+export interface AuthSetupStatus {
+  setupRequired: boolean
+  setupEnabled: boolean
+}
+
+export const authApi = {
+  session: () => request<AuthSessionPayload>('/auth/session'),
+  setupStatus: () => request<AuthSetupStatus>('/auth/setup-status'),
+  setup: (email: string, password: string, setupToken: string) =>
+    request<{ user: AuthUser }>('/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, setupToken }),
+    }),
+  login: (email: string, password: string) =>
+    request<AuthSessionPayload>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  logout: () => request<null>('/auth/logout', { method: 'POST' }),
+  changePassword: (currentPassword: string | undefined, newPassword: string) =>
+    request<null>('/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  listUsers: () => request<AuthUser[]>('/auth/users'),
+  createUser: (email: string, role: 'admin' | 'user') =>
+    request<{ user: AuthUser; temporaryPassword: string }>('/auth/users', {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    }),
+  disableUser: (userId: number) =>
+    request<AuthUser>(`/auth/users/${userId}/disable`, { method: 'PATCH' }),
+  resetPassword: (userId: number) =>
+    request<{ user: AuthUser; temporaryPassword: string }>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
+}
+
 export const modelApi = {
   list: () => request<ModelConfig[]>('/models'),
   get: (id: number) => request<ModelConfig>(`/models/${id}`),

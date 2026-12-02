@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "info"
+    auth_cookie_secure: bool = False
+    auth_cookie_name: str = "mastery_session"
+    auth_setup_token: str | None = Field(default=None, min_length=32, max_length=256)
+    auth_session_hours: int = Field(default=8, ge=1, le=168)
+    auth_login_attempts: int = Field(default=5, ge=3, le=20)
+    auth_lock_minutes: int = Field(default=15, ge=1, le=1440)
 
     data_dir: Path = Field(default=REPO_ROOT / "data")
     database_url: str | None = None

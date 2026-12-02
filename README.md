@@ -47,6 +47,22 @@ powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
 powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
 ```
 
+### 首次初始化管理员
+
+首版为邀请制，不开放公开注册。首次部署时，推荐先配置一次性初始化口令，然后通过首次访问网页创建首个管理员；CLI 方式保留作为运维备用：
+
+网页初始化不可用时，可在服务器使用下面的 CLI 备用方式：
+```powershell
+Set-Location apps\api
+.venv\Scripts\python.exe -m app.cli create-admin --email you@example.com
+```
+
+命令会交互式提示输入至少 12 个字符的密码，不会将密码显示在屏幕或命令历史中。初始化时，现有数据库及教材归属首位管理员；请先备份 `data/` 并确认数据归属。启动页面后使用该邮箱登录。管理员可在「用户管理」创建邀请账号、重置临时密码或停用账号；临时密码只返回一次，首次登录需要更改。首位管理员也可直接通过首次访问时的网页创建。先在服务器设置 `MASTERY_LAB_AUTH_SETUP_TOKEN`（至少 32 个字符），创建后从 `.env` 移除并重启。可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成口令。
+
+默认登录 Cookie 为 `HttpOnly` 与 `SameSite=Lax`。本地 HTTP 开发默认关闭 `Secure`。**通过 HTTPS 部署前，必须配置 `MASTERY_LAB_AUTH_COOKIE_SECURE=true` 并使用同源访问。** 写请求有 CSRF 校验；错误登录有持久化节流；Swagger/OpenAPI 仅管理员可访问。未登录的健康检查不包含服务器路径。
+
+认证新增 `argon2-cffi==25.1.0` 运行依赖与 schema 13 增量迁移。更新旧数据库前备份数据库及全部教材/素材；初始化管理员时会将旧的未归属数据幂等地迁给管理员。部署建议见 `docs/DEPLOYMENT_VOLCENGINE.md`，验收范围见 `docs/superpowers/specs/2026-12-02-invite-only-auth-design.md`。
+
 **已有旧库时先备份再升级。** 当前后端启动会执行增量迁移（P1.3=4、P1.4=5、P1.5=6、P1.6=9；P1.7/P2.1 保持 9），只新增表/列，不删除用户课程与对话。要与日常实例并行，请在项目根目录另开 PowerShell，使用独立目录和端口（每个数据目录只启动一套服务）：
 
 ```powershell
