@@ -328,13 +328,12 @@ test('table coordinates fill omitted grid columns but never duplicate prior merg
   assert.equal(JSON.stringify(content), before)
 })
 
-test('dashboard and course empty-state copy advertise supported DOCX consistently', async () => {
+test('learning home links to import and course onboarding advertises supported DOCX', async () => {
   const dashboard = await readFile(new URL('../views/DashboardView.vue', import.meta.url), 'utf8')
   const courses = await readFile(new URL('../views/CoursesView.vue', import.meta.url), 'utf8')
-  for (const title of ['导入教材', '教材导入与解析']) {
-    const description = dashboard.split('\n').find(line => line.includes(`title: '${title}'`))
-    assert.match(description, /Markdown \/ PDF \/ DOCX/)
-  }
+  const importView = await readFile(new URL('../views/CourseImportView.vue', import.meta.url), 'utf8')
+  assert.match(dashboard, /router\.push\(\{ name: 'course-import' \}\)/)
+  assert.match(importView, /支持 Markdown、PDF、DOCX、PPTX/)
   assert.match(courses.split('\n').find(line => line.includes('导入一份')), /DOCX/)
   assert.match(courses.split('\n').find(line => line.includes('留空则按教材类型')), /DOCX/)
 })

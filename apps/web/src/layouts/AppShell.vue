@@ -1,26 +1,28 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { Cpu, DataBoard, Link as LinkIcon, Moon, Notebook, Reading, Setting, Sunny } from '@element-plus/icons-vue'
+import { Close, Cpu, DataBoard, Menu, Moon, Notebook, Reading, Setting, Sunny, Warning } from '@element-plus/icons-vue'
 
 import { useSystemStore } from '@/stores/system'
 import { useThemeStore } from '@/stores/theme'
 
 const route = useRoute()
+const mobileNavOpen = ref(false)
 const system = useSystemStore()
 const theme = useThemeStore()
 
 const navGroups = [
   {
-    label: '工作台',
+    label: '学习',
     items: [
-      { name: 'dashboard', label: '概览', icon: DataBoard, to: { name: 'dashboard' } },
-      { name: 'courses', label: '课程中心', icon: Reading, to: { name: 'courses' } },
-      { name: 'learning', label: '学习档案', icon: Notebook, to: { name: 'learning' } },
+      { name: 'dashboard', label: '学习首页', icon: DataBoard, to: { name: 'dashboard' } },
+      { name: 'courses', label: '我的课程', icon: Reading, to: { name: 'courses' } },
+      { name: 'learning', label: '学习记录与报告', icon: Notebook, to: { name: 'learning' } },
+      { name: 'mistakes', label: '错题与薄弱点', icon: Warning, to: { name: 'mistakes' } },
     ],
   },
   {
-    label: '配置',
+    label: '偏好设置',
     items: [
       { name: 'models', label: '模型配置', icon: Cpu, to: { name: 'models' } },
       { name: 'settings', label: '设置', icon: Setting, to: { name: 'settings' } },
@@ -33,10 +35,13 @@ const pageTitle = computed(() => (typeof route.meta.title === 'string' ? route.m
 const activeName = computed(() => {
   const name = String(route.name ?? '')
   if (name.startsWith('course')) return 'courses'
-  if (name.startsWith('learning') || name === 'mistakes') return 'learning'
+  if (name === 'mistakes') return 'mistakes'
+  if (name.startsWith('learning')) return 'learning'
   return name
 })
-const version = computed(() => system.health?.version ?? '0.1.0')
+watch(() => route.fullPath, () => {
+  mobileNavOpen.value = false
+})
 
 let timer: number | undefined
 
@@ -65,7 +70,7 @@ function toggleTheme(): void {
         </span>
         <span class="brand-text">
           <strong>Mastery Lab</strong>
-          <small>本地 AI 技术课堂</small>
+          <small>AI 互动学习空间</small>
         </span>
       </div>
 
@@ -89,25 +94,22 @@ function toggleTheme(): void {
       <div class="sidebar-foot">
         <div class="status">
           <span class="status-dot" :class="{ ok: system.online, error: !system.online && !system.loading }" />
-          <span class="status-text">{{ system.statusLabel }}</span>
-          <span class="status-version">v{{ version }}</span>
+          <span class="status-text">{{ system.online ? '学习服务已连接' : system.loading ? '正在连接学习服务' : '学习服务未连接' }}</span>
         </div>
-        <p class="foot-note">数据与密钥只保存在本机</p>
+        <p class="foot-note">学习内容只保存在本机</p>
       </div>
     </aside>
 
     <div class="shell-main">
+      <button v-if="mobileNavOpen" class="mobile-nav-backdrop" type="button" aria-label="关闭导航" @click="mobileNavOpen = false" />
       <header class="topbar">
         <div class="topbar-left">
+          <button class="mobile-menu-button" type="button" :aria-label="mobileNavOpen ? '关闭导航' : '打开导航'" :aria-expanded="mobileNavOpen" @click="mobileNavOpen = !mobileNavOpen">
+            <el-icon :size="18"><Close v-if="mobileNavOpen" /><Menu v-else /></el-icon>
+          </button>
           <h1 class="topbar-title">{{ pageTitle }}</h1>
-          <span class="topbar-divider" />
-          <span class="topbar-hint">127.0.0.1 · 本地运行</span>
         </div>
         <div class="topbar-right">
-          <a class="icon-link" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">
-            <el-icon :size="15"><LinkIcon /></el-icon>
-            <span>API 文档</span>
-          </a>
           <button class="icon-button" type="button" :title="theme.isDark ? '切换到浅色主题' : '切换到深色主题'" @click="toggleTheme">
             <el-icon :size="15"><Moon v-if="!theme.isDark" /><Sunny v-else /></el-icon>
           </button>
@@ -134,10 +136,10 @@ function toggleTheme(): void {
   top: 0;
   display: flex;
   flex-direction: column;
-  width: 248px;
-  flex: 0 0 248px;
+  width: 232px;
+  flex: 0 0 232px;
   height: 100vh;
-  padding: 20px 14px 16px;
+  padding: 24px 14px 16px;
   background: var(--ml-bg-soft);
   border-right: 1px solid var(--ml-border);
 }
@@ -353,5 +355,86 @@ function toggleTheme(): void {
 .content {
   flex: 1;
   overflow-x: hidden;
+}
+
+.mobile-menu-button,
+.mobile-nav-backdrop {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    padding: 0 24px;
+  }
+}
+
+@media (max-width: 720px) {
+  .sidebar {
+    position: fixed;
+    left: 0;
+    z-index: 32;
+    width: min(82vw, 300px);
+    height: 100dvh;
+    transform: translateX(-105%);
+    transition: transform 180ms ease;
+    box-shadow: var(--ml-shadow-panel);
+  }
+
+  .shell:has(.mobile-nav-backdrop) .sidebar {
+    transform: translateX(0);
+  }
+
+  .mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    border: 0;
+    background: rgba(15, 22, 31, 0.36);
+  }
+
+  .topbar {
+    height: 56px;
+    padding: 0 16px;
+  }
+
+  .mobile-menu-button {
+    display: inline-grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    margin-left: -8px;
+    border: 0;
+    border-radius: var(--ml-radius);
+    background: transparent;
+    color: var(--ml-text-2);
+  }
+
+  .topbar-left {
+    gap: 8px;
+  }
+
+  .topbar-divider,
+  .topbar-hint,
+  .icon-link span {
+    display: none;
+  }
+
+  .topbar-right {
+    gap: 2px;
+  }
+
+  .icon-link,
+  .icon-button {
+    width: 38px;
+    justify-content: center;
+    padding: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
 }
 </style>

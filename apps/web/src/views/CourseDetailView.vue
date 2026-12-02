@@ -1689,9 +1689,9 @@ function masteryClass(state: string): string {
   white-space: nowrap;
 }
 
-.point-mastery.is-introduced { color: #8b9cc4; }
+.point-mastery.is-introduced { color: var(--ml-text-3); }
 .point-mastery.is-understanding { color: var(--ml-accent); border-color: color-mix(in srgb, var(--ml-accent) 36%, transparent); }
-.point-mastery.is-guided-practice { color: #d39a4e; }
+.point-mastery.is-guided-practice { color: var(--ml-warning); }
 .point-mastery.is-independent { color: var(--ml-success); border-color: color-mix(in srgb, var(--ml-success) 36%, transparent); }
 .point-mastery.is-needs-review { color: var(--ml-warning); border-color: color-mix(in srgb, var(--ml-warning) 36%, transparent); }
 

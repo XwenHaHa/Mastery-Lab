@@ -338,7 +338,7 @@ function resetUpload(): void {
   <div class="ml-page">
     <div class="ml-page-head">
       <div>
-        <h2 class="ml-page-title">导入教材</h2>
+        <h2 class="ml-page-title">导入学习资料</h2>
         <p class="ml-page-desc">
           支持 Markdown、PDF、DOCX、PPTX 与公开网页。资料只保存在本机 data/courses 下，网页抓取由本地服务完成，
           生成的结构需要你确认后才会成为正式课程。

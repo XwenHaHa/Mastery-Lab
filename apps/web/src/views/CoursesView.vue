@@ -111,9 +111,9 @@ async function removeCourse(course: CourseSummary): Promise<void> {
   <div class="ml-page">
     <div class="ml-page-head">
       <div>
-        <h2 class="ml-page-title">课程中心</h2>
+        <h2 class="ml-page-title">我的课程</h2>
         <p class="ml-page-desc">
-          这里是你导入的教材整理成的学习目录。进入课程可以维护章节与知识点，并逐个记录学习状态。
+          你的学习内容和进度都在这里。进入课程后，AI 老师会按知识点陪你一步步学习。
         </p>
       </div>
       <el-button type="primary" :icon="UploadFilled" @click="router.push({ name: 'course-import' })">
@@ -543,5 +543,69 @@ async function removeCourse(course: CourseSummary): Promise<void> {
     grid-area: actions;
     justify-content: flex-start;
   }
+}
+
+.toolbar {
+  flex-wrap: wrap;
+  padding: 14px;
+  border: 1px solid var(--ml-border);
+  border-radius: var(--ml-radius-lg);
+  background: var(--ml-surface);
+}
+
+.search {
+  flex: 1 1 260px;
+}
+
+.list-head {
+  padding: 8px 2px 12px;
+  border: 0;
+}
+
+.course-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 14px;
+}
+
+.course-row {
+  grid-template-columns: 42px minmax(0, 1fr);
+  grid-template-areas: 'badge main' 'progress progress' 'actions actions';
+  align-content: start;
+  gap: 14px 12px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--ml-border);
+  border-radius: var(--ml-radius-lg);
+  background: var(--ml-surface);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.course-row:hover {
+  border-color: color-mix(in srgb, var(--ml-accent) 36%, var(--ml-border));
+  background: var(--ml-surface);
+}
+
+.type-badge { grid-area: badge; width: 42px; height: 42px; border: 0; border-radius: 12px; color: var(--ml-accent); background: var(--ml-accent-weak); }
+.type-badge.pdf { color: var(--ml-danger); background: color-mix(in srgb, var(--ml-danger) 10%, var(--ml-surface)); }
+.course-main { grid-area: main; }
+.course-progress { grid-area: progress; padding-top: 12px; border-top: 1px solid var(--ml-border); }
+.progress-track { height: 6px; border-radius: 99px; }
+.progress-fill { border-radius: inherit; }
+.course-actions { grid-area: actions; justify-content: flex-start; flex-wrap: wrap; gap: 6px; padding-top: 10px; border-top: 1px solid var(--ml-border); }
+
+@media (max-width: 760px) {
+  .course-list { grid-template-columns: 1fr; }
+  .course-row { grid-template-columns: 42px minmax(0, 1fr); }
+}
+
+@media (max-width: 520px) {
+  .toolbar { align-items: stretch; }
+  .toolbar .el-radio-group { display: flex; width: 100%; }
+  .toolbar .el-radio-button { flex: 1; }
+  .toolbar .el-radio-button :deep(.el-radio-button__inner) { width: 100%; padding-inline: 8px; }
+  .course-actions .el-button { margin-left: 0; }
+  .list-foot { align-items: flex-start; flex-wrap: wrap; }
 }
 </style>

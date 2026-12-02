@@ -9,8 +9,8 @@ const theme = useThemeStore()
 const system = useSystemStore()
 
 const themeOptions: { value: ThemeMode; label: string; icon: typeof Moon }[] = [
-  { value: 'dark', label: '深色', icon: Moon },
   { value: 'light', label: '浅色', icon: Sunny },
+  { value: 'dark', label: '深色', icon: Moon },
   { value: 'system', label: '跟随系统', icon: Monitor },
 ]
 
@@ -28,8 +28,16 @@ const rows = computed(() => [
   { label: '密钥保护方式', value: schemeText.value },
 ])
 
+// 开发态前端在 5173、后端在 8000，需要绝对地址；部署后站点与 API 同源，用 location.origin，
+// 避免浏览器把 127.0.0.1 解析到访问者自己的电脑。
+const devApiBase = 'http://127.0.0.1:8000'
+const origin = computed(() => window.location.origin)
+const apiAddress = computed(() => (import.meta.env.DEV ? `${devApiBase}/api/v1` : `${origin.value}/api/v1`))
+const serviceNote = computed(() => (import.meta.env.DEV ? '本地开发进程，后端仅监听 127.0.0.1' : '由本机反向代理转发到后端进程'))
+
 function openDocs(): void {
-  window.open('http://127.0.0.1:8000/docs', '_blank', 'noreferrer')
+  const url = import.meta.env.DEV ? `${devApiBase}/docs` : `${origin.value}/docs`
+  window.open(url, '_blank', 'noreferrer')
 }
 </script>
 
@@ -49,7 +57,7 @@ function openDocs(): void {
     <section class="ml-section">
       <div class="ml-section-head">
         <h3 class="ml-section-title">外观</h3>
-        <span class="ml-section-note">默认深色，浅色主题已就绪</span>
+        <span class="ml-section-note">默认浅色，可切换深色或跟随系统</span>
       </div>
       <div class="theme-picker">
         <button
@@ -86,7 +94,7 @@ function openDocs(): void {
     <section class="ml-section">
       <div class="ml-section-head">
         <h3 class="ml-section-title">服务</h3>
-        <span class="ml-section-note">本地进程，仅监听 127.0.0.1</span>
+        <span class="ml-section-note">{{ serviceNote }}</span>
       </div>
       <dl class="kv">
         <div class="kv-row">
@@ -95,11 +103,11 @@ function openDocs(): void {
         </div>
         <div class="kv-row">
           <dt>API 地址</dt>
-          <dd class="ml-mono">http://127.0.0.1:8000/api/v1</dd>
+          <dd class="ml-mono">{{ apiAddress }}</dd>
         </div>
         <div class="kv-row">
           <dt>前端地址</dt>
-          <dd class="ml-mono">http://127.0.0.1:5173</dd>
+          <dd class="ml-mono">{{ origin }}</dd>
         </div>
         <div class="kv-row">
           <dt>接口文档</dt>

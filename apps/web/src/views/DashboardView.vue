@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, Notebook, Refresh } from '@element-plus/icons-vue'
+import { ArrowRight, Notebook, Reading, UploadFilled } from '@element-plus/icons-vue'
 
 import { learningApi } from '@/api'
 import type { ArchiveOverview, ResumeInfo } from '@/api/types'
@@ -66,152 +66,88 @@ function goResume(): void {
   })
 }
 
-const stats = computed(() => [
-  { label: '模型配置', value: String(models.count), note: models.count ? '已保存到本机数据库' : '尚未添加' },
-  {
-    label: '默认模型',
-    value: models.defaultConfig?.modelName ?? '未设置',
-    note: models.defaultConfig?.name ?? '在模型配置里指定',
-  },
-  { label: '后端服务', value: system.statusLabel, note: system.error ? system.error : 'http://127.0.0.1:8000' },
-])
-
-const workflow = [
-  { step: '01', title: '导入教材', desc: 'Markdown / PDF / DOCX / PPTX 教材进入本地库，原文不改写', stage: 'P1.1 · 已完成' },
-  { step: '02', title: '拆解知识点', desc: '按章节生成学习目录，可自行维护与标记学习状态', stage: 'P1.2 · 已完成' },
-  { step: '03', title: '讲解与演示', desc: '老师先讲清概念，再给出最小可运行案例', stage: 'P1.3 · 已完成' },
-  { step: '04', title: '教学陪练', desc: '两个小步带着用户完成，提示逐步减少', stage: 'P1.4 · 已完成' },
-  { step: '05', title: '掌握验证与档案', desc: '独立验证通过后更新掌握状态、错题与学习档案', stage: 'P1.5 · 已完成' },
-  { step: '06', title: '代码编辑与运行', desc: '内置编辑器、终端与隔离执行沙箱', stage: 'P2' },
-]
-
-const milestones = computed(() => [
-  { title: '前端骨架', detail: 'Vue 3 + Vite + Element Plus + Pinia + Router', done: true },
-  { title: '后端 API', detail: 'FastAPI 分层路由、统一响应、Swagger 文档', done: system.health !== null },
-  { title: '本地数据库', detail: 'SQLite + SQLAlchemy，数据落在 data/', done: system.health?.database.ok === true },
-  { title: '模型配置', detail: '多配置管理、密钥加密、真实连接测试', done: models.count > 0 },
-  { title: '启动脚本', detail: 'scripts/ 下的一键启动、停止与端口检查', done: true },
-  { title: '教材导入与解析', detail: 'Markdown / PDF / DOCX 解析、结构预览、课程创建（含 P2.1 DOCX、P2.2 PPTX）', done: true },
-  { title: '课程与知识点管理', detail: '目录维护、学习状态、加权进度（P1.2）', done: true },
-  { title: 'AI 教学对话', detail: '主动讲解、真实流式输出、会话恢复（P1.3）', done: true },
-  { title: '教学状态机', detail: '讲解 → 演示 → 检查 → 陪练 → 独立验证（P1.4）', done: true },
-  { title: '学习档案与断点续学', detail: '有效时长、掌握档案、错题本与断点恢复（P1.5）', done: true },
-])
-
-const environment = computed(() => [
-  { label: 'API 地址', value: 'http://127.0.0.1:8000', mono: true },
-  { label: 'API 前缀', value: '/api/v1', mono: true },
-  { label: '数据库文件', value: system.health?.database.path ?? '—', mono: true },
-  { label: '密钥保护', value: system.health?.security.secretScheme === 'windows-dpapi' ? 'Windows DPAPI（当前用户）' : system.health?.security.secretScheme ?? '—', mono: false },
-  { label: 'Python', value: system.health?.runtime.python ?? '—', mono: true },
-  { label: '平台', value: system.health?.runtime.platform ?? '—', mono: false },
-])
 </script>
 
 <template>
-  <div class="ml-page">
-    <div class="ml-page-head">
+  <div class="ml-page dashboard-page">
+    <header class="welcome-head">
       <div>
-        <h2 class="ml-page-title">概览</h2>
-        <p class="ml-page-desc">
-          本机运行的技术学习工作台。教材导入、课程管理、AI 学习教室、教学状态机与学习档案
-          已经可用；内置代码编辑、终端与运行沙箱会在 P2 开放。
-        </p>
+        <p class="welcome-eyebrow">MASTERY LAB · 学习空间</p>
+        <h2 class="welcome-title">今天，想从哪里开始？</h2>
+        <p class="welcome-copy">把学习资料交给 AI 老师，按自己的节奏理解、练习并掌握新知识。</p>
       </div>
-      <div class="head-actions">
-        <el-button :icon="Refresh" :loading="system.loading" @click="system.refresh()">刷新状态</el-button>
-        <el-button type="primary" @click="router.push({ name: 'models' })">
-          配置模型
-          <el-icon class="el-icon--right"><ArrowRight /></el-icon>
-        </el-button>
-      </div>
-    </div>
+      <el-button text @click="router.push({ name: 'settings' })">学习空间设置</el-button>
+    </header>
 
-    <div class="stats">
-      <div v-for="item in stats" :key="item.label" class="stat">
-        <p class="stat-label">{{ item.label }}</p>
-        <p class="stat-value" :title="item.value">{{ item.value }}</p>
-        <p class="stat-note">{{ item.note }}</p>
-      </div>
-    </div>
-
-    <section class="ml-section">
-      <div class="ml-section-head">
-        <h3 class="ml-section-title">继续学习</h3>
-        <button type="button" class="link-button" @click="router.push({ name: 'learning' })">
-          查看学习档案
-        </button>
-      </div>
-      <div v-if="resume" class="resume-card">
-        <div class="resume-copy">
-          <span class="resume-kicker">上次停在这里</span>
-          <strong>{{ resume.courseTitle }} · {{ resume.knowledgePointTitle }}</strong>
-          <span class="resume-note">
-            {{ resume.chapterTitle || '未分章' }} · {{ stageLabel(resume.currentStage) }}
-            <template v-if="resume.hasDraft"> · 有未提交草稿</template>
-          </span>
+    <section class="teacher-panel" aria-labelledby="teacher-title">
+      <div class="teacher-copy">
+        <span class="teacher-kicker">你的 AI 主讲老师</span>
+        <h3 id="teacher-title">从听懂开始，逐步学会</h3>
+        <p>老师会先讲解和演示，再陪你练习；每次聚焦一个知识点，并记录真实的学习进度。</p>
+        <div class="teacher-actions">
+          <el-button v-if="resume" type="primary" :icon="ArrowRight" @click="goResume">继续上次学习</el-button>
+          <el-button v-else type="primary" :icon="Reading" @click="router.push({ name: 'courses' })">浏览我的课程</el-button>
+          <el-button :icon="UploadFilled" @click="router.push({ name: 'course-import' })">导入学习资料</el-button>
         </div>
-        <el-button type="primary" :icon="ArrowRight" @click="goResume">回到教室</el-button>
+        <button v-if="!models.count" class="model-note" type="button" @click="router.push({ name: 'models' })">
+          添加 AI 模型后即可开始互动教学 <el-icon><ArrowRight /></el-icon>
+        </button>
+        <p v-else class="model-ready"><span class="ready-dot" />AI 老师已就绪 · {{ models.defaultConfig?.name || models.defaultConfig?.modelName || '模型已配置' }}</p>
+      </div>
+      <div class="teacher-mark" aria-hidden="true">
+        <span class="teacher-orbit orbit-one" />
+        <span class="teacher-orbit orbit-two" />
+        <span class="teacher-symbol"><el-icon><Notebook /></el-icon></span>
+      </div>
+    </section>
+
+    <section v-if="resume" class="resume-section">
+      <div class="section-heading">
+        <div><h3>接着上次的进度</h3><p>回到离开时的知识点，继续你的学习旅程。</p></div>
+        <button type="button" class="link-button" @click="router.push({ name: 'learning' })">查看学习记录</button>
+      </div>
+      <button type="button" class="resume-card" @click="goResume">
+        <span class="resume-icon"><el-icon><Reading /></el-icon></span>
+        <span class="resume-copy">
+          <span class="resume-kicker">{{ resume.courseTitle }}</span>
+          <strong>{{ resume.knowledgePointTitle }}</strong>
+          <span class="resume-note">{{ resume.chapterTitle || '课程学习' }} · {{ stageLabel(resume.currentStage) }}<template v-if="resume.hasDraft"> · 有未提交草稿</template></span>
+        </span>
+        <el-icon class="resume-arrow"><ArrowRight /></el-icon>
+      </button>
+    </section>
+
+    <section class="learning-section">
+      <div class="section-heading">
+        <div><h3>我的学习</h3><p>根据你的实际学习记录持续更新。</p></div>
+        <button type="button" class="link-button" @click="router.push({ name: 'learning' })">学习记录与报告 <el-icon><ArrowRight /></el-icon></button>
       </div>
       <div v-if="learningStats.length" class="learning-strip">
         <div v-for="item in learningStats" :key="item.label" class="learning-cell">
-          <p class="stat-label">{{ item.label }}</p>
-          <p class="stat-value">{{ item.value }}</p>
-          <p class="stat-note">{{ item.note }}</p>
+          <p class="stat-label">{{ item.label }}</p><p class="stat-value">{{ item.value }}</p><p class="stat-note">{{ item.note }}</p>
         </div>
       </div>
       <div v-else class="learning-empty">
-        <span class="ml-muted">还没有学习记录。导入课程并进入学习教室后，这里会显示真实的时长与掌握情况。</span>
-        <el-button size="small" :icon="Notebook" @click="router.push({ name: 'courses' })">去课程中心</el-button>
+        <span class="empty-icon"><el-icon><Notebook /></el-icon></span>
+        <div><strong>你的学习记录会显示在这里</strong><p>完成第一节课程后，这里将汇总真实的学习时长和知识掌握情况。</p></div>
+        <el-button size="small" :icon="Reading" @click="router.push({ name: 'courses' })">浏览课程</el-button>
       </div>
     </section>
 
-    <section class="ml-section">
-      <div class="ml-section-head">
-        <h3 class="ml-section-title">学习流程</h3>
-        <span class="ml-section-note">灰色步骤尚未实现，不会出现可点但无响应的入口</span>
+    <section class="start-section">
+      <div class="section-heading"><div><h3>开始一段新学习</h3><p>从课程继续，或导入一份你正在阅读的资料。</p></div></div>
+      <div class="start-actions">
+        <button type="button" class="start-action" @click="router.push({ name: 'courses' })">
+          <span class="start-action-icon"><el-icon><Reading /></el-icon></span>
+          <span><strong>浏览我的课程</strong><small>查看课程进度并进入学习教室</small></span>
+          <el-icon class="start-action-arrow"><ArrowRight /></el-icon>
+        </button>
+        <button type="button" class="start-action" @click="router.push({ name: 'course-import' })">
+          <span class="start-action-icon mint"><el-icon><UploadFilled /></el-icon></span>
+          <span><strong>导入学习资料</strong><small>从教材和文档创建自己的课程</small></span>
+          <el-icon class="start-action-arrow"><ArrowRight /></el-icon>
+        </button>
       </div>
-      <ol class="workflow">
-        <li v-for="item in workflow" :key="item.step" class="workflow-item">
-          <span class="workflow-step">{{ item.step }}</span>
-          <div class="workflow-body">
-            <div class="workflow-title">
-              {{ item.title }}
-              <el-tag size="small" type="info" effect="plain">{{ item.stage }}</el-tag>
-            </div>
-            <p class="workflow-desc">{{ item.desc }}</p>
-          </div>
-        </li>
-      </ol>
-    </section>
-
-    <section class="ml-section">
-      <div class="ml-section-head">
-        <h3 class="ml-section-title">运行环境</h3>
-        <span class="ml-section-note">数据来自后端 /api/v1/health</span>
-      </div>
-      <dl class="kv">
-        <div v-for="row in environment" :key="row.label" class="kv-row">
-          <dt>{{ row.label }}</dt>
-          <dd :class="{ 'ml-mono': row.mono }">{{ row.value }}</dd>
-        </div>
-      </dl>
-    </section>
-
-    <section class="ml-section">
-      <div class="ml-section-head">
-        <h3 class="ml-section-title">交付状态</h3>
-        <span class="ml-section-note">勾选表示已在本机实际验证</span>
-      </div>
-      <ul class="milestones">
-        <li v-for="item in milestones" :key="item.title" class="milestone">
-          <span class="milestone-mark" :class="{ done: item.done }">{{ item.done ? '✓' : '·' }}</span>
-          <div>
-            <p class="milestone-title">{{ item.title }}</p>
-            <p class="milestone-detail">{{ item.detail }}</p>
-          </div>
-        </li>
-      </ul>
     </section>
   </div>
 </template>
@@ -442,5 +378,107 @@ const environment = computed(() => [
 .milestone-detail {
   font-size: 12px;
   color: var(--ml-text-3);
+}
+
+.dashboard-page {
+  max-width: 1160px;
+}
+
+.welcome-head,
+.section-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.welcome-head { margin-bottom: 28px; }
+.welcome-eyebrow { margin-bottom: 10px; color: var(--ml-accent); font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.welcome-title { font-size: 30px; letter-spacing: -.03em; }
+.welcome-copy { margin-top: 9px; color: var(--ml-text-2); font-size: 14px; }
+
+.teacher-panel {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 250px;
+  margin-bottom: 34px;
+  padding: 34px 42px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ml-accent) 18%, var(--ml-border));
+  border-radius: var(--ml-radius-xl);
+  background: linear-gradient(108deg, color-mix(in srgb, var(--ml-accent) 7%, var(--ml-surface)), var(--ml-surface) 72%);
+}
+.teacher-copy { position: relative; z-index: 1; max-width: 600px; }
+.teacher-kicker { display: inline-block; margin-bottom: 12px; color: var(--ml-accent); font-size: 12px; font-weight: 650; }
+.teacher-copy h3 { font-size: 24px; letter-spacing: -.02em; }
+.teacher-copy > p:not(.model-ready) { max-width: 54ch; margin-top: 10px; color: var(--ml-text-2); line-height: 1.8; }
+.teacher-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+.model-note, .model-ready { display: inline-flex; align-items: center; gap: 6px; margin-top: 17px; color: var(--ml-text-3); font-size: 12px; }
+.model-note { padding: 0; border: 0; background: transparent; color: var(--ml-accent); cursor: pointer; }
+.ready-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ml-success); }
+
+.teacher-mark { position: relative; display: grid; place-items: center; width: 230px; height: 190px; margin: 0 20px 0 30px; color: var(--ml-accent); }
+.teacher-symbol { display: grid; place-items: center; width: 86px; height: 86px; border: 1px solid color-mix(in srgb, var(--ml-accent) 28%, var(--ml-border)); border-radius: 28px; background: var(--ml-surface); box-shadow: var(--ml-shadow-panel); font-size: 34px; }
+.teacher-orbit { position: absolute; width: 146px; height: 146px; border: 1px solid color-mix(in srgb, var(--ml-accent) 22%, transparent); border-radius: 50%; }
+.orbit-two { width: 202px; height: 202px; opacity: .55; }
+
+.resume-section, .learning-section, .start-section { margin-top: 32px; }
+.section-heading { margin-bottom: 14px; }
+.section-heading h3 { font-size: 17px; }
+.section-heading p { margin-top: 4px; color: var(--ml-text-3); font-size: 12.5px; }
+.link-button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: transparent; color: var(--ml-accent); font: inherit; font-size: 12.5px; cursor: pointer; }
+
+.resume-card { width: 100%; justify-content: flex-start; gap: 16px; padding: 17px 20px; border: 1px solid var(--ml-border); background: var(--ml-surface); color: var(--ml-text); text-align: left; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+.resume-card:hover, .start-action:hover { border-color: color-mix(in srgb, var(--ml-accent) 42%, var(--ml-border)); background: color-mix(in srgb, var(--ml-accent) 3%, var(--ml-surface)); }
+.resume-icon, .start-action-icon, .empty-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: 0 0 42px; border-radius: 12px; background: var(--ml-accent-weak); color: var(--ml-accent); font-size: 18px; }
+.resume-copy { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.resume-kicker, .resume-note { color: var(--ml-text-3); font-size: 12px; }
+.resume-copy strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.resume-arrow, .start-action-arrow { color: var(--ml-text-3); }
+
+.learning-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--ml-surface); }
+.learning-cell { padding: 17px 20px; }
+.stat-label, .stat-note { color: var(--ml-text-3); font-size: 12px; }
+.stat-value { margin: 7px 0 3px; color: var(--ml-text); font-size: 20px; font-weight: 650; }
+.learning-empty { justify-content: flex-start; gap: 14px; padding: 18px; border: 1px dashed var(--ml-border-strong); border-radius: var(--ml-radius-lg); background: var(--ml-bg-soft); }
+.learning-empty > div { flex: 1; }
+.learning-empty strong { font-size: 13px; }
+.learning-empty p { margin-top: 4px; color: var(--ml-text-3); font-size: 12px; }
+.empty-icon { width: 38px; height: 38px; flex-basis: 38px; }
+
+.start-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.start-action { display: flex; align-items: center; gap: 13px; min-width: 0; padding: 16px; border: 1px solid var(--ml-border); border-radius: var(--ml-radius-lg); background: var(--ml-surface); color: var(--ml-text); text-align: left; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+.start-action > span:nth-child(2) { display: grid; flex: 1; gap: 4px; }
+.start-action strong { font-size: 13px; }
+.start-action small { color: var(--ml-text-3); font-size: 11.5px; }
+.start-action-icon.mint { background: color-mix(in srgb, var(--ml-success) 11%, var(--ml-surface)); color: var(--ml-success); }
+
+@media (max-width: 900px) {
+  .teacher-panel { padding: 30px; }
+  .teacher-mark { width: 170px; margin-right: 4px; }
+}
+
+@media (max-width: 640px) {
+  .welcome-head { align-items: flex-start; flex-direction: column; margin-bottom: 20px; }
+  .welcome-title { font-size: 25px; }
+  .teacher-panel { min-height: auto; margin-bottom: 28px; padding: 24px 20px; }
+  .teacher-copy h3 { font-size: 21px; }
+  .teacher-mark { display: none; }
+  .teacher-actions { align-items: stretch; }
+  .teacher-actions .el-button { margin-left: 0; }
+  .resume-section, .learning-section, .start-section { margin-top: 26px; }
+  .learning-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .learning-cell:nth-child(3) { border-left: 0; }
+  .learning-cell:nth-child(n + 3) { border-top: 1px solid var(--ml-border); }
+  .learning-empty { align-items: flex-start; flex-wrap: wrap; }
+  .learning-empty .el-button { margin-left: 52px; }
+  .start-actions { grid-template-columns: 1fr; }
+  .section-heading { align-items: flex-start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resume-card, .start-action { transition: none; }
 }
 </style>

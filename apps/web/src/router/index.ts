@@ -13,19 +13,19 @@ const router = createRouter({
           path: '',
           name: 'dashboard',
           component: () => import('@/views/DashboardView.vue'),
-          meta: { title: '概览' },
+          meta: { title: '学习首页' },
         },
         {
           path: 'courses',
           name: 'courses',
           component: () => import('@/views/CoursesView.vue'),
-          meta: { title: '课程中心' },
+          meta: { title: '我的课程' },
         },
         {
           path: 'learning',
           name: 'learning',
           component: () => import('@/views/LearningView.vue'),
-          meta: { title: '学习档案' },
+          meta: { title: '学习记录与报告' },
         },
         {
           path: 'learning/mistakes',

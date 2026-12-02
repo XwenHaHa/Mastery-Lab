@@ -1957,7 +1957,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
     inset: 0 0 0 auto;
     width: 272px;
     z-index: 35;
-    box-shadow: -12px 0 40px rgba(0, 0, 0, 0.3);
+    box-shadow: -12px 0 40px color-mix(in srgb, var(--ml-text) 18%, transparent);
   }
 }
 
@@ -1968,7 +1968,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
     inset: 0;
     z-index: 29;
     border: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: color-mix(in srgb, var(--ml-text) 42%, transparent);
   }
   .classroom {
     grid-template-columns: minmax(0, 1fr);
@@ -1981,7 +1981,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
     width: 272px;
     transform: translateX(-100%);
     transition: transform 0.18s ease;
-    box-shadow: 0 0 40px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 0 40px color-mix(in srgb, var(--ml-text) 22%, transparent);
   }
 
   .catalog.open {
@@ -2020,6 +2020,12 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
 
   .status-error {
     padding: 10px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catalog {
+    transition: none;
   }
 }
 </style>

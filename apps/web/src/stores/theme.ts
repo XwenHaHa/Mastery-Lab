@@ -6,10 +6,10 @@ export type ResolvedTheme = 'dark' | 'light'
 
 const STORAGE_KEY = 'mastery-lab:theme'
 
-/** 主题状态：默认深色，可切浅色或跟随系统，选择结果存本地（含设置，不含任何密钥）。 */
+/** Theme preference is local UI state and never contains model credentials. */
 export const useThemeStore = defineStore('theme', () => {
-  const mode = ref<ThemeMode>('dark')
-  const resolved = ref<ResolvedTheme>('dark')
+  const mode = ref<ThemeMode>('light')
+  const resolved = ref<ResolvedTheme>('light')
 
   const media = typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: light)') : null
 

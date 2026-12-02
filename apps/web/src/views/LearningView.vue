@@ -251,7 +251,7 @@ onMounted(() => void loadAll())
   <div class="ml-page p15-page" :class="{ embedded }">
     <div class="ml-page-head">
       <div>
-        <h2 class="ml-page-title">学习档案</h2>
+        <h2 class="ml-page-title">学习记录与报告</h2>
         <p class="ml-page-desc">
           有效学习时长来自教室心跳累计，掌握状态与错题都来自真实教学评价，不使用模拟数据。
         </p>
@@ -931,13 +931,13 @@ onMounted(() => void loadAll())
   background: var(--ml-text-3);
 }
 .is-introduced {
-  background: #7c8db5;
+  background: var(--ml-text-3);
 }
 .is-understanding {
   background: var(--ml-accent);
 }
 .is-guided {
-  background: #c58a3c;
+  background: var(--ml-warning);
 }
 .is-independent {
   background: var(--ml-success);
@@ -1036,9 +1036,9 @@ onMounted(() => void loadAll())
 }
 
 .mastery-pill.is-not-started { color: var(--ml-text-3); }
-.mastery-pill.is-introduced { color: #8b9cc4; }
+.mastery-pill.is-introduced { color: var(--ml-text-3); }
 .mastery-pill.is-understanding { color: var(--ml-accent); }
-.mastery-pill.is-guided { color: #d39a4e; }
+.mastery-pill.is-guided { color: var(--ml-warning); }
 .mastery-pill.is-independent { color: var(--ml-success); }
 .mastery-pill.is-needs-review { color: var(--ml-warning); }
 .mastery-pill.is-stable { color: var(--ml-success); font-weight: 600; }
@@ -1084,8 +1084,8 @@ onMounted(() => void loadAll())
 
 .verdict-pill.is-PARTIAL,
 .verdict-pill.is-UNCLEAR {
-  color: #d39a4e;
-  border-color: color-mix(in srgb, #d39a4e 38%, transparent);
+  color: var(--ml-warning);
+  border-color: color-mix(in srgb, var(--ml-warning) 38%, transparent);
 }
 
 .detail-body {
