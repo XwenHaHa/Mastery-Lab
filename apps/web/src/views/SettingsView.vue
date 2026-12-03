@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Monitor, Moon, Refresh, Sunny, TopRight } from '@element-plus/icons-vue'
+import { Hide, Monitor, Moon, Refresh, Sunny, TopRight } from '@element-plus/icons-vue'
 
 import { useSystemStore } from '@/stores/system'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
+import { SHORTCUT_PRESETS, usePrivacyStore } from '@/stores/privacy'
 
 const theme = useThemeStore()
+const privacy = usePrivacyStore()
 const system = useSystemStore()
 
 const themeOptions: { value: ThemeMode; label: string; icon: typeof Moon }[] = [
@@ -39,6 +41,14 @@ function openDocs(): void {
   const url = import.meta.env.DEV ? `${devApiBase}/docs` : `${origin.value}/docs`
   window.open(url, '_blank', 'noreferrer')
 }
+
+function onShortcutChange(value: unknown): void {
+  if (typeof value === 'string') privacy.setShortcut(value)
+}
+
+function onPeekChange(value: unknown): void {
+  privacy.setPeekOnHover(Boolean(value))
+}
 </script>
 
 <template>
@@ -71,6 +81,42 @@ function openDocs(): void {
           <el-icon :size="16"><component :is="option.icon" /></el-icon>
           <span>{{ option.label }}</span>
         </button>
+      </div>
+    </section>
+
+    <section class="ml-section">
+      <div class="ml-section-head">
+        <h3 class="ml-section-title">隐私遮罩</h3>
+        <span class="ml-section-note">防窥屏 · 覆盖整个窗口</span>
+      </div>
+
+      <div class="privacy-row">
+        <div class="privacy-copy">
+          <p class="privacy-label">快速遮住内容</p>
+          <p class="privacy-hint">
+            按 <kbd>{{ privacy.shortcutLabel }}</kbd> 或点右上角的「眼睛」按钮，可以把整个窗口模糊盖住；
+            再按一次或按 Esc 恢复。遮罩会盖住侧栏、正文和弹窗，投屏或有人靠近时很实用。
+          </p>
+        </div>
+        <el-button type="primary" plain :icon="Hide" @click="privacy.conceal()">立即遮住</el-button>
+      </div>
+
+      <div class="privacy-row">
+        <div class="privacy-copy">
+          <p class="privacy-label">快捷键</p>
+          <p class="privacy-hint">默认 Ctrl + Shift + H（Ctrl + H 已被浏览器用于历史记录）。与其他软件冲突时换一个。</p>
+        </div>
+        <el-select :model-value="privacy.shortcut" style="width: 210px" @update:model-value="onShortcutChange">
+          <el-option v-for="preset in SHORTCUT_PRESETS" :key="preset.value" :label="preset.label" :value="preset.value" />
+        </el-select>
+      </div>
+
+      <div class="privacy-row">
+        <div class="privacy-copy">
+          <p class="privacy-label">移入临时查看</p>
+          <p class="privacy-hint">打开后鼠标移到窗口中间会临时显示内容，移到边缘（侧栏、工具栏）立即恢复遮罩；关闭则必须按快捷键或点按钮。</p>
+        </div>
+        <el-switch :model-value="privacy.peekOnHover" @update:model-value="onPeekChange" />
       </div>
     </section>
 
@@ -176,6 +222,48 @@ function openDocs(): void {
   border-color: color-mix(in srgb, var(--ml-accent) 60%, var(--ml-border));
   background: var(--ml-accent-weak);
   color: var(--ml-text);
+}
+
+.privacy-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ml-border);
+}
+
+.privacy-row:last-of-type {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.privacy-copy {
+  min-width: 0;
+}
+
+.privacy-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ml-text);
+}
+
+.privacy-hint {
+  margin-top: 4px;
+  max-width: 62ch;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ml-text-3);
+}
+
+.privacy-hint kbd {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--ml-border);
+  background: var(--ml-surface-2);
+  color: var(--ml-text);
+  font-family: var(--ml-font-mono);
+  font-size: 11.5px;
 }
 
 .kv {

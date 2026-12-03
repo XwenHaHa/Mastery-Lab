@@ -2,17 +2,20 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Close, Cpu, DataBoard, Menu, Moon, Notebook, Reading, Setting, Sunny, User, Warning } from '@element-plus/icons-vue'
+import { Close, Cpu, DataBoard, Hide, Menu, Moon, Notebook, Reading, Setting, Sunny, User, View, Warning } from '@element-plus/icons-vue'
 
 import { useSystemStore } from '@/stores/system'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
+import { usePrivacyStore } from '@/stores/privacy'
+import PrivacyShield from '@/components/PrivacyShield.vue'
 
 const route = useRoute()
 const mobileNavOpen = ref(false)
 const system = useSystemStore()
 const theme = useThemeStore()
 const auth = useAuthStore()
+const privacy = usePrivacyStore()
 const router = useRouter()
 
 const navGroups = [
@@ -127,6 +130,16 @@ async function logout(): Promise<void> {
         <div class="topbar-right">
           <span class="account-email">{{ auth.user?.email }}</span>
           <button class="logout-button" type="button" @click="logout">退出</button>
+          <button
+            class="icon-button privacy-toggle"
+            :class="{ 'is-on': privacy.enabled }"
+            type="button"
+            :aria-pressed="privacy.enabled"
+            :title="`${privacy.enabled ? '恢复显示' : '遮住整个窗口'}（${privacy.shortcutLabel}）`"
+            @click="privacy.toggle()"
+          >
+            <el-icon :size="15"><Hide v-if="privacy.enabled" /><View v-else /></el-icon>
+          </button>
           <button class="icon-button" type="button" :title="theme.isDark ? '切换到浅色主题' : '切换到深色主题'" @click="toggleTheme">
             <el-icon :size="15"><Moon v-if="!theme.isDark" /><Sunny v-else /></el-icon>
           </button>
@@ -137,6 +150,7 @@ async function logout(): Promise<void> {
         <RouterView />
       </main>
     </div>
+    <PrivacyShield />
   </div>
 </template>
 
@@ -392,6 +406,12 @@ async function logout(): Promise<void> {
   background: var(--ml-surface-2);
   border-color: var(--ml-border);
   color: var(--ml-text);
+}
+
+.privacy-toggle.is-on {
+  color: var(--ml-accent);
+  background: var(--ml-accent-weak);
+  border-color: var(--ml-border-strong);
 }
 
 .content {
