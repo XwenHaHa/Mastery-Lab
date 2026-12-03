@@ -37,6 +37,7 @@ import ActivityRenderer from '@/components/ActivityRenderer.vue'
 import PdfSourcePage from '@/components/PdfSourcePage.vue'
 import PrivacyToggle from '@/components/PrivacyToggle.vue'
 import { teachingPoints } from '@/utils/pdfPages'
+import { createRequestId } from '@/utils/requestId'
 
 interface QuickAction {
   id: string
@@ -553,12 +554,22 @@ async function teachingAction(action: TeachingAction, content = ''): Promise<voi
   if (!session.value || !teaching.value || controlBusy.value || !teaching.value.allowedActions.includes(action)) return
   const sid = session.value.id
   const seq = sessionSeq
+  // Preparing a request can fail before either API error boundary is reached.
+  // In particular, plain HTTP does not expose crypto.randomUUID().
+  let requestId: string
+  try {
+    requestId = createRequestId()
+  } catch {
+    streamError.value = '无法创建教学请求，请刷新页面或更换浏览器后重试；尚未发送到模型。'
+    return
+  }
   const payload = {
-    requestId: crypto.randomUUID(), expectedRevision: teaching.value.revision, action, content,
+    requestId, expectedRevision: teaching.value.revision, action, content,
     ...(action === 'ANSWER' && teaching.value.currentActivity ? { activityId: teaching.value.currentActivity.id } : {}),
   }
   if (['PAUSE', 'RESUME', 'NEXT', 'RESTART'].includes(action)) {
     controlBusy.value = true
+    streamError.value = ''
     try {
       const data = await classroomApi.control(sid, payload)
       if (seq !== sessionSeq) return
@@ -988,7 +999,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
           <div class="conversation-inner">
             <div v-if="errorMessage" role="alert" class="stream-error">{{ errorMessage }}</div>
             <p v-if="session?.streaming && !streaming" class="pending-hint">正在同步这个知识点的回答…</p>
-            <div v-if="streamError" class="stream-error">
+            <div v-if="streamError" role="alert" class="stream-error">
               <el-icon :size="15"><Warning /></el-icon>
               <span>{{ streamError }}</span>
               <el-button
