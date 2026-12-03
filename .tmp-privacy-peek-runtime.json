@@ -1,0 +1,8 @@
+{
+  "shieldStatus": 200,
+  "persistentControls": true,
+  "separateBackdrop": true,
+  "settingsStatus": 200,
+  "settingsExplainsCloseWithoutReveal": true,
+  "healthStatus": 200
+}

@@ -35,6 +35,7 @@ import { useTeachingMetaStore } from '@/stores/teachingMeta'
 import TeachingFlowPanel from '@/components/TeachingFlowPanel.vue'
 import ActivityRenderer from '@/components/ActivityRenderer.vue'
 import PdfSourcePage from '@/components/PdfSourcePage.vue'
+import PrivacyToggle from '@/components/PrivacyToggle.vue'
 import { teachingPoints } from '@/utils/pdfPages'
 
 interface QuickAction {
@@ -948,6 +949,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
             <h1>{{ session?.point.title ?? '正在打开学习教室' }}</h1>
           </div>
           <div class="stage-actions">
+            <PrivacyToggle />
             <el-button v-if="course?.sourceType === 'pdf'" size="small" :aria-expanded="sourceOpen" aria-controls="lesson-source" @click="sourceOpen = !sourceOpen">{{ sourceOpen ? '收起原页' : '展开原页' }}</el-button>
             <div v-if="session" class="learning-status-actions">
               <span class="ml-status" :class="statusClass(pointStatus)" role="status">{{ statusLabel(pointStatus) }}</span>

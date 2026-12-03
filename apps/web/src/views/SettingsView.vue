@@ -95,7 +95,7 @@ function onPeekChange(value: unknown): void {
           <p class="privacy-label">快速遮住内容</p>
           <p class="privacy-hint">
             按 <kbd>{{ privacy.shortcutLabel }}</kbd> 或点右上角的「眼睛」按钮，可以把整个窗口模糊盖住；
-            再按一次或按 Esc 恢复。遮罩会盖住侧栏、正文和弹窗，投屏或有人靠近时很实用。
+            再按一次或按 Esc 恢复。所有页面（包括课堂）全局生效，覆盖侧栏、正文、弹窗和 PDF 大图，切换页面仍保持遮挡。
           </p>
         </div>
         <el-button type="primary" plain :icon="Hide" @click="privacy.conceal()">立即遮住</el-button>
@@ -114,7 +114,7 @@ function onPeekChange(value: unknown): void {
       <div class="privacy-row">
         <div class="privacy-copy">
           <p class="privacy-label">移入临时查看</p>
-          <p class="privacy-hint">打开后鼠标移到窗口中间会临时显示内容，移到边缘（侧栏、工具栏）立即恢复遮罩；关闭则必须按快捷键或点按钮。</p>
+          <p class="privacy-hint">打开后鼠标移到页面中间临时查看，移到边缘或底部控制栏恢复遮挡。控制栏始终可见；关掉这个开关只停止临时查看，不会解除遮罩。</p>
         </div>
         <el-switch :model-value="privacy.peekOnHover" @update:model-value="onPeekChange" />
       </div>
