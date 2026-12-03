@@ -1,0 +1,51 @@
+#!/bin/bash
+# Mastery Lab 构建与发布脚本（Jenkins freestyle 任务 mastery-lab，分支 main）
+# 目标：/opt/mastery-lab（代码 + 静态产物）、/var/lib/mastery-lab（数据）、mastery-lab.service
+set -euo pipefail
+
+APP=/opt/mastery-lab
+API=$APP/apps/api
+DIST=$APP/apps/web/dist
+WS=${WORKSPACE:-/root/.jenkins/workspace/mastery-lab}
+
+echo "===== 1/5 前端构建 ====="
+cd "$WS/apps/web"
+if ! command -v pnpm >/dev/null 2>&1; then npm install -g pnpm@10; fi
+pnpm install --frozen-lockfile
+pnpm run build
+test -f dist/index.html
+
+echo "===== 2/5 后端依赖 ====="
+mkdir -p "$API"
+if [ ! -x "$API/.venv/bin/python" ]; then python3 -m venv "$API/.venv"; fi
+cd "$WS/apps/api"
+# 注意：服务器默认源 mirrors.ivolces.com 版本落后（缺 Pillow==13.0.0）；官方源在本机下载会挂住，
+# 因此只用清华镜像（已确认含 Pillow==13.0.0），不加 --extra-index-url。
+"$API/.venv/bin/pip" install --no-input -q --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple
+"$API/.venv/bin/pip" install --no-input --timeout 60 --retries 3 -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+"$API/.venv/bin/python" -c 'import fastapi, uvicorn, sqlalchemy, multipart, cryptography; print("后端依赖 ok")'
+install -m 644 "$WS/apps/api/requirements.txt" "$API/requirements.txt"
+rsync -a --delete "$WS/apps/web/dist/" "$DIST/"
+chown -R mastery:mastery "$API/app" "$API/requirements.txt"
+chmod 755 "$APP" "$APP/apps" "$APP/apps/api" "$APP/apps/web" "$DIST"
+chmod -R a+rX "$DIST"
+
+echo "===== 4/5 重启后端并等待健康检查 ====="
+systemctl restart mastery-lab
+for i in $(seq 1 40); do
+  if curl -fsS http://127.0.0.1:8000/api/v1/health >/dev/null 2>&1; then
+    echo "健康检查通过（第 ${i} 秒）"
+    break
+  fi
+  sleep 1
+  if [ "$i" = 40 ]; then
+    echo "健康检查超时，后端日志："
+    journalctl -u mastery-lab -n 60 --no-pager
+    exit 1
+  fi
+done
+echo "===== 5/5 站点自检 ====="
+curl -s -o /dev/null -w '入口(期望200，Basic Auth 已按需关闭): %{http_code}\n' http://127.0.0.1:8099/
+curl -fsS http://127.0.0.1:8000/api/v1/health | head -c 300; echo
+echo "后端服务状态: $(systemctl is-active mastery-lab)"
+echo "BUILD OK"

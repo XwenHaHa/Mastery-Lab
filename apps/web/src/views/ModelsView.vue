@@ -7,6 +7,7 @@ import { Connection, Delete, Edit, Plus } from '@element-plus/icons-vue'
 import { ApiError } from '@/api/client'
 import type { ModelConfig, ModelTestResult } from '@/api/types'
 import { useModelStore } from '@/stores/models'
+import ModelConfigTransfer from '@/components/ModelConfigTransfer.vue'
 
 const store = useModelStore()
 
@@ -224,7 +225,10 @@ function schemeLabel(scheme: string): string {
           接口永远不会把明文返回给浏览器，也不会写进日志。
         </p>
       </div>
-      <el-button type="primary" :icon="Plus" @click="openCreate">新建配置</el-button>
+      <div class="model-actions">
+        <ModelConfigTransfer />
+        <el-button type="primary" :icon="Plus" @click="openCreate">新建配置</el-button>
+      </div>
     </div>
 
     <el-alert
@@ -366,6 +370,9 @@ function schemeLabel(scheme: string): string {
 </template>
 
 <style scoped>
+.model-actions { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 8px; }
+.model-actions :deep(.el-button + .el-button) { margin-left: 0; }
+
 .page-alert {
   margin-bottom: 16px;
 }

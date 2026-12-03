@@ -73,21 +73,31 @@ AI 推理通过外部 OpenAI 兼容 API 完成，此方案不在服务器部署�
 | 后端服务 | `mastery-lab.service`（`User=mastery`，uvicorn 单 worker，`Restart=always`，`ProtectSystem=full`，enabled） |
 | 代码与产物 | `/opt/mastery-lab/apps/api`（含 `.venv`，Python 3.12.3）、`/opt/mastery-lab/apps/web/dist` |
 | 持久化数据 | `/var/lib/mastery-lab`（`mastery:mastery 750`，SQLite WAL + courses/materials/uploads/secrets） |
-| CI | Jenkins 任务 `mastery-lab`（freestyle，`*/main`，保留最近 10 次构建） |
+| CI | Jenkins 任务 `mastery-lab`（freestyle，`*/main`，保留最近 10 次构建）；代码来源是**本地裸镜像** `/opt/mirror/mastery-lab.git`，不再每次直连 GitHub |
 
 **访问控制现状**：按需求关闭了 nginx Basic Auth（`mastery-lab.conf` 里 `auth_basic` 两行已注释，配置备份在 `/etc/nginx/conf.d/mastery-lab.conf.bak_basicauth`），原因是浏览器 Basic Auth 弹窗体验差。后续在应用内做登录；**在登录完成前，站点与全部 API 对公网可读写**（可改模型配置、导入教材），如担心被扫描可先恢复 Basic Auth 或把安全组来源限制为本机 IP。
 
 **端口放行需要两处**：火山引擎安全组入方向 TCP `8099`，以及服务器本机 `ufw`（默认 `deny incoming`）。已执行 `ufw allow 8099/tcp comment 'Mastery Lab'`，缺任一层都会表现为 `ERR_CONNECTION_TIMED_OUT`。
 
-**Jenkins 构建步骤**（分支 `main`）：
+**代码来源与网络问题**：这台机器直连 GitHub 很不稳定（实测同一小时内：连接 0.06 s 成功，也会出现连接 134 s 超时；`git clone --depth 1` 7.3 MB 用了 423 秒）。令牌只能解决鉴权、解决不了网络，因此改为：
 
+- `/usr/local/bin/mastery-lab-mirror.sh` 把仓库同步成本地裸镜像 `/opt/mirror/mastery-lab.git`；先用 `ls-remote` 判断远端是否变化（通常 1–3 秒直接返回），需要拉取时每次 fetch 有硬超时（连接阶段可能挂住，`http.lowSpeedTime` 只对传输阶段生效），失败保留旧镜像。
+- `mastery-lab-mirror.timer` 每 5 分钟刷新一次；构建内用更紧的预算（探测 10 s、2 次拉取各 60 s），失败则用现有镜像继续构建。
+- Jenkins 的 SCM 指向 `file:///opt/mirror/mastery-lab.git`（浅克隆 + 不打标签），本地检出 0.14 秒；“变更记录”仍按镜像里的提交正常显示。
+
+**Jenkins 构建步骤**（分支 `main`，每步带时间戳便于排障）：
+
+0. 刷新本地镜像并把工作区对齐到最新 `main`，打印本次构建的提交。
 1. `apps/web`：按需 `npm install -g pnpm@10` → `pnpm install --frozen-lockfile` → `pnpm run build`（含 `vue-tsc --noEmit`）。
 2. `apps/api`：`python3 -m venv` → `pip install -r requirements.txt`。
 3. `rsync` 代码与 `dist` 到 `/opt/mastery-lab`，修正属主与权限。
 4. `systemctl restart mastery-lab`，最多等 40 秒健康检查。
-5. 站点与健康接口自检。
+5. 站点自检（当前期望 200，Basic Auth 已关闭）。
+6. 打印健康 JSON 与后端状态。
 
-已知环境坑（已固化进任务脚本）：服务器默认 pip 源 `mirrors.ivolces.com` 缺 `Pillow==13.0.0`（改用清华镜像，官方 PyPI 在服务器上会挂住）；服务器无 `pnpm`（锁文件为 v9）。
+实测一次完整构建：镜像刷新 87 秒（网络不好时最坏情形）+ 前端 22 秒 + 依赖 4 秒（已缓存）+ 发布重启 3 秒；网络正常时镜像刷新 1 秒。
+
+已知环境坑（已固化进任务脚本）：服务器默认 pip 源 `mirrors.ivolces.com` 缺 `Pillow==13.0.0`（改用清华镜像，官方 PyPI 在服务器上会挂住）；服务器无 `pnpm`（锁文件为 v9）；构建 #2 就是纯粹因 GitHub 连接超时而失败，与代码无关。
 
 **已验证**：前端构建通过；后端依赖按锁定版本安装；服务 `active`（RSS ≈110 MB，单进程）；`/api/v1/health` 返回 `status:"ok"`、`secretScheme:"fernet-local-key"`；SQLite WAL、25 张表、`schema_version=12`；深链 `/`、`/settings`、`/dashboard`、`/courses/<uuid>` 均 200；静态资源 200；`8000` 仅监听回环；重启后数据与健康状态不变；Jenkins 构建 #1 `Finished: SUCCESS`。
 
@@ -97,3 +107,39 @@ AI 推理通过外部 OpenAI 兼容 API 完成，此方案不在服务器部署�
 2. 模型配置需在服务器重新填写（Linux 用 Fernet，Windows DPAPI 密文无法解密），当前模型列表为空。
 3. 真实模型连接、流式教学、教材导入未验收。
 4. 异地备份与恢复演练未执行。
+### 6.1 Jenkins 检出来源（踩过的坑）
+
+Jenkins 的 git 插件默认**拒绝从本地目录/file:// 检出**，构建 #3 就是因此失败：
+
+```text
+ERROR: Checkout of Git remote 'file:///opt/mirror/mastery-lab.git' aborted because it
+references a local directory, which may be insecure. You can allow local checkouts anyway
+by setting the system property 'hudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT' to true.
+```
+
+处理方式：不在 Jenkins 里开这个系统属性，而是让镜像通过本机 `git://` 协议对外提供，插件把它当普通远端：
+
+| 项 | 值 |
+| --- | --- |
+| 服务 | `git-daemon-mastery.service`（enabled，`Restart=always`） |
+| 监听 | `127.0.0.1:9418`（仅回环，公网不可达） |
+| 命令 | `git daemon --base-path=/opt/mirror --export-all --enable=upload-pack /opt/mirror` |
+| 任务 SCM | `git://127.0.0.1:9418/mastery-lab.git`，分支 `*/main`，浅克隆（depth 1）+ 不打标签 |
+
+注意 `--strict-paths` 不能加：它只允许精确匹配的仓库路径，会把 `/mastery-lab.git` 挡成 “no such repository”。
+
+实测：`git clone --depth 1 git://127.0.0.1:9418/mastery-lab.git` 成功；一次完整构建 27 秒（第 0 步镜像刷新 1 秒 + 前端 21 秒 + 依赖与发布 5 秒）。
+### 6.2 首次初始化令牌（应用内登录）
+
+应用（`b1ee366` 起）用邀请制登录，首次需要在页面上创建管理员，令牌从**后端进程的环境变量** `MASTERY_LAB_AUTH_SETUP_TOKEN` 读取（`apps/api/app/core/config.py` 的 `auth_setup_token`，pydantic 前缀 `MASTERY_LAB_`，长度 32–256）。
+
+容易踩的坑：写在 **Jenkins 构建脚本**里的 `MASTERY_LAB_AUTH_SETUP_TOKEN=...` 只对那一次构建的 shell 生效，`mastery-lab.service` 起的后端进程看不到，页面仍显示「初始化暂不可用」。正确做法是放进 systemd 单元：
+
+| 项 | 值 |
+| --- | --- |
+| 环境文件 | `/etc/mastery-lab/setup-token.env`（`root:root 600`，内容 `MASTERY_LAB_AUTH_SETUP_TOKEN=<64 位 hex>`） |
+| drop-in | `/etc/systemd/system/mastery-lab.service.d/auth-setup.conf` → `EnvironmentFile=-/etc/mastery-lab/setup-token.env` |
+| 生效方式 | `systemctl daemon-reload && systemctl restart mastery-lab` |
+| 自检 | `curl -s http://127.0.0.1:8000/api/v1/auth/setup-status`，应返回 `{"setupRequired":true,"setupEnabled":true}` |
+
+创建完首个管理员后，`setupRequired` 变为 `false`，初始化入口自动关闭；此时可以删除该环境文件并重启服务。令牌不要写进 Jenkins 任务脚本或仓库（会出现在构建配置与控制台输出里）。

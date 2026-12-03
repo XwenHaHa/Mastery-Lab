@@ -99,6 +99,16 @@ def test_authenticated_write_requires_csrf_token(client):
     assert response.status_code == 403
 
 
+def test_course_material_upload_requires_csrf_header(client):
+    """教材上传同样走 require_csrf：缺 X-CSRF-Token 时必须在读文件之前就以 403/4030 拒绝。"""
+    client.headers.pop("X-CSRF-Token", None)
+    response = client.post(
+        "/api/v1/courses/upload",
+        files={"file": ("demo.md", b"# Demo\n\ncontent\n", "text/markdown")},
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == 4030
+
 def test_first_admin_setup_requires_token_and_closes_after_creation(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from sqlalchemy.orm import sessionmaker

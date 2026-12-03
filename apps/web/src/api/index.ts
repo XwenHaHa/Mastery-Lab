@@ -1,4 +1,4 @@
-import { apiBase, ApiError, request } from './client'
+import { apiBase, ApiError, getCsrfHeaders, request } from './client'
 import { sourceDocumentQuery } from '@/utils/sourceDocument'
 import type {
   Chapter,
@@ -273,6 +273,10 @@ export function uploadCourseMaterial(
 
     const form = new FormData()
     form.append('file', file)
+    // XHR 走的是原生 API，不会经过 request() 的头部拼装，必须手动带上会话的 CSRF 令牌，
+    // 否则后端 require_csrf 会直接返回 403「CSRF 校验失败」（与文件本身无关）。
+    xhr.withCredentials = true
+    for (const [name, value] of Object.entries(getCsrfHeaders())) xhr.setRequestHeader(name, value)
     xhr.send(form)
   })
 }
