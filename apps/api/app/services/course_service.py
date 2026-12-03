@@ -45,7 +45,7 @@ from ..schemas.course import (
     ReorderRequest,
     StatusCounts,
 )
-from . import learning, mastery, material_library, source_document
+from . import learning, mastery, material_library, source_document, pdf_pages
 from .materials import MaterialError, SavedMaterial, delete_material_files
 from .md_parser import ParsedMaterial, _summarize
 
@@ -96,7 +96,7 @@ def _all_points(course: Course) -> list[KnowledgePoint]:
 def _counts(course: Course) -> tuple[int, int, int, int, dict[str, int]]:
     """返回 (章节数, 知识点数, 代码块数, 进度, 状态分布)。"""
     chapters = course.chapters
-    points = _all_points(course)
+    points = [p for p in _all_points(course) if pdf_pages.point_enabled(course, p)]
     code_total = sum(chapter.code_count for chapter in chapters)
     counts = learning.status_counts(points)
     return len(chapters), len(points), code_total, learning.progress_from_counts(counts), counts
@@ -137,6 +137,7 @@ def _point_out(point: KnowledgePoint) -> KnowledgePointOut:
         chapter_id=point.chapter_id,
         title=point.title,
         description=point.description,
+        teaching_enabled=pdf_pages.is_teaching_point(point),
         content_length=len(point.content or ""),
         sort_order=point.sort_order,
         code_count=point.code_count,
@@ -379,6 +380,7 @@ def create_draft(session: Session, saved: SavedMaterial, parsed: ParsedMaterial)
         session.add(course)
         session.flush()  # IDs for course, points and source mappings; not a commit.
         _persist_source(session, course, saved, parsed, created_files, created_dirs)
+        pdf_pages.initialize_selection(course)
         from .unified_material import persist_unified_document
         persist_unified_document(
             session, course, parsed, source_name=saved.display_name,
@@ -403,13 +405,14 @@ def create_draft(session: Session, saved: SavedMaterial, parsed: ParsedMaterial)
 
 def get_source_document(
     session: Session, course_id: int, *, point_id: int | None = None, offset: int = 0, limit: int = 100,
+    page_number: int | None = None, teaching_only: bool = False,
 ) -> dict:
     if offset < 0 or not 1 <= limit <= 200:
         raise ValidationError("来源分页参数无效，limit 必须在 1 到 200 之间")
     course = get_course(session, course_id)
     if point_id is not None:
         _get_point(session, point_id, course_id)  # Check ownership even for legacy/no-source courses.
-    result = source_document.preview_source(course, point_id, offset, limit)
+    result = source_document.preview_source(course, point_id, offset, limit, page_number=page_number, teaching_only=teaching_only)
     result["diagrams"] = list_diagrams(session, course_id, point_id)
     return result
 
@@ -595,6 +598,7 @@ def list_points(
                     description=point.description,
                     sort_order=point.sort_order,
                     code_count=point.code_count,
+                    teaching_enabled=pdf_pages.is_teaching_point(point),
                     content_length=len(point.content or ""),
                     learning_status=current,
                     mastery_state=mastery.safe_state(point.mastery_state),
@@ -626,6 +630,7 @@ def point_detail(session: Session, point_id: int, *, course_id: int | None = Non
         course_title=course.title,
         title=point.title,
         description=point.description,
+        teaching_enabled=pdf_pages.is_teaching_point(point),
         content=point.content or "",
         sort_order=point.sort_order,
         code_count=point.code_count,
@@ -730,6 +735,7 @@ def set_point_status(
 ) -> CourseDetail:
     """手工调整学习状态。状态变更即视为一次学习行为，同时刷新最近学习时间。"""
     point = _get_point(session, point_id, course_id)
+    pdf_pages.require_teaching_point(point.chapter.course, point)
     try:
         normalized = learning.normalize_status(status)
     except ValueError as exc:
@@ -751,7 +757,7 @@ def set_point_status(
 def course_progress(session: Session, course_id: int) -> CourseProgress:
     """课程学习进度总览：总体、分章节、最近学习的知识点。"""
     course = get_course(session, course_id)
-    points = _all_points(course)
+    points = [p for p in _all_points(course) if pdf_pages.point_enabled(course, p)]
     counts = learning.status_counts(points)
 
     chapters: list[ChapterProgress] = []
@@ -762,7 +768,7 @@ def course_progress(session: Session, course_id: int) -> CourseProgress:
                 id=chapter.id,
                 title=chapter.title,
                 sort_order=chapter.sort_order,
-                knowledge_point_count=len(chapter.knowledge_points),
+                knowledge_point_count=chapter_counts["total"],
                 progress=learning.progress_from_counts(chapter_counts),
                 status_counts=_status_counts_model(chapter_counts),
             )

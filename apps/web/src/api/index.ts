@@ -9,7 +9,7 @@ import type {
   CourseProgress,
   CourseSort,
   CourseSummary,
-  SourceDocumentPage,
+  SourceDocumentPage, PdfPageReview, PdfPageChoice, SourceVisionAnalysis,
   SourceDocumentQuery, DiagramPayload,
   HealthPayload,
   KnowledgePointDetail,
@@ -379,4 +379,14 @@ export const learningApi = {
       `/learning/mistakes/${mistakeId}/practice`,
       { method: 'POST' },
     ),
+}
+
+
+export const pdfPageApi = {
+  review: (courseId: number) => request<PdfPageReview>(`/courses/${courseId}/pdf-pages`),
+  save: (courseId: number, revision: number, pages: PdfPageChoice[]) =>
+    request<PdfPageReview>(`/courses/${courseId}/pdf-pages`, { method: 'PUT', body: JSON.stringify({ revision, pages: pages.map(({ pageNumber, role, included }) => ({ pageNumber, role, included })) }) }),
+  analyses: (courseId: number, pointId: number) => request<SourceVisionAnalysis[]>(`/courses/${courseId}/knowledge-points/${pointId}/source-vision`),
+  analyze: (courseId: number, pointId: number, payload: { materialId: number; modelConfigId: number; prompt?: string; force?: boolean }) =>
+    request<SourceVisionAnalysis>(`/courses/${courseId}/knowledge-points/${pointId}/source-vision`, { method: 'POST', body: JSON.stringify(payload) }),
 }

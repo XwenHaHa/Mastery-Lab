@@ -42,6 +42,7 @@ class KnowledgePointOut(CamelModel):
     chapter_id: int
     title: str
     description: str
+    teaching_enabled: bool = True
     content_length: int
     sort_order: int
     code_count: int
@@ -63,6 +64,7 @@ class KnowledgePointSummary(CamelModel):
     description: str
     sort_order: int
     code_count: int
+    teaching_enabled: bool = True
     content_length: int
     learning_status: str
     mastery_state: str = "NOT_STARTED"
@@ -81,6 +83,7 @@ class KnowledgePointDetail(CamelModel):
     course_title: str
     title: str
     description: str
+    teaching_enabled: bool = True
     content: str
     sort_order: int
     code_count: int

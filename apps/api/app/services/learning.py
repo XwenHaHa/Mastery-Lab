@@ -80,7 +80,10 @@ def safe_status(value: Any) -> LearningStatus:
 def status_counts(points: Iterable[Any]) -> dict[str, int]:
     """统计一组知识点（或任意带 learning_status 的对象）的状态分布。"""
     counts: dict[str, int] = {"total": 0, **{status: 0 for status in STATUS_ORDER}}
+    from .pdf_pages import is_teaching_point
     for point in points:
+        if not is_teaching_point(point):
+            continue
         counts["total"] += 1
         counts[safe_status(getattr(point, "learning_status", None))] += 1
     return counts

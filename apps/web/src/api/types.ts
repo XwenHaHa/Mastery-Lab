@@ -85,6 +85,7 @@ export interface StatusCounts {
 }
 
 export interface KnowledgePoint {
+  teachingEnabled?: boolean
   completionSource?: 'legacy_manual' | 'verified' | null
   id: number
   chapterId: number
@@ -252,6 +253,8 @@ export interface SourceDocumentPage {
 }
 
 export interface SourceDocumentQuery {
+  pageNumber?: number
+  teachingOnly?: boolean
   pointId?: number | null
   offset?: number
   limit?: number
@@ -300,6 +303,7 @@ export interface KnowledgePointSummary {
 
 /** 知识点详情（带正文与前后邻居） */
 export interface KnowledgePointDetail {
+  teachingEnabled?: boolean
   completionSource?: 'legacy_manual' | 'verified' | null
   id: number
   chapterId: number
@@ -909,3 +913,22 @@ export interface VisionAnalysis {
   cached: boolean
   createdAt: string
 }
+
+
+export type PdfPageRole = 'body' | 'guide' | 'cover' | 'copyright' | 'contents' | 'preface' | 'unknown'
+export interface PdfPageChoice {
+  pageNumber: number
+  role: PdfPageRole
+  included: boolean
+  suggestedRole: PdfPageRole
+  suggestedIncluded: boolean
+  reason: string
+  excerpt: string
+  pointIds: number[]
+}
+export interface PdfPageReview {
+  available: boolean
+  revision: number
+  pages: PdfPageChoice[]
+}
+export interface SourceVisionAnalysis extends VisionAnalysis { pageNumber: number }

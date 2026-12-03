@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from ...core.response import ApiResponse, AppError, success
+from ...schemas.pdf_pages import PdfPageSelection
 from ...schemas.course import (
     ChapterCreate,
     ChapterOut,
@@ -144,9 +145,11 @@ def get_source_document(
     point_id: int | None = Query(default=None, alias="pointId", ge=1),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=200),
+    page_number: int | None = Query(default=None, alias="pageNumber", ge=1),
+    teaching_only: bool = Query(default=False, alias="teachingOnly"),
     session: Session = Depends(db_session),
 ) -> ApiResponse:
-    return success(course_service.get_source_document(session, course_id, point_id=point_id, offset=offset, limit=limit))
+    return success(course_service.get_source_document(session, course_id, point_id=point_id, offset=offset, limit=limit, page_number=page_number, teaching_only=teaching_only))
 
 
 @router.get("/{course_id}", response_model=ApiResponse[CourseDetail], summary="课程详情（含章节与知识点目录）")
@@ -378,3 +381,16 @@ def reorder_points_flat(
     session: Session = Depends(db_session),
 ) -> ApiResponse:
     return success(course_service.reorder_points(session, chapter_id, payload.ids), message="顺序已更新")
+
+
+@router.get("/{course_id}/pdf-pages", response_model=ApiResponse[dict], summary="预览 PDF 页面教学筛选（不修改课程）")
+def review_pdf_pages(course_id: int, session: Session = Depends(db_session)) -> ApiResponse:
+    from ...services.pdf_pages import review
+    return success(review(course_service.get_course(session, course_id)))
+
+
+@router.put("/{course_id}/pdf-pages", response_model=ApiResponse[dict], summary="确认可恢复的 PDF 页面教学筛选")
+def save_pdf_pages(course_id: int, body: PdfPageSelection, session: Session = Depends(db_session)) -> ApiResponse:
+    from ...services.pdf_pages import save_selection
+    return success(save_selection(session, course_id, revision=body.revision,
+                                  pages=[p.model_dump(by_alias=True) for p in body.pages]))

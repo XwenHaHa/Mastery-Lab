@@ -187,7 +187,8 @@ def source_context(course, point) -> str:
     ids = set(source.get('point_sources', {}).get(str(point.id), []))
     if not ids:
         return ''
-    locations = [b['source_location'] for b in source['blocks'] if b['id'] in ids]
+    from .pdf_pages import point_blocks
+    locations = [b['source_location'] for b in point_blocks(course, point, included_only=True)]
     references = []
     for location in locations[:20]:
         if 'page_number' in location:
@@ -206,12 +207,14 @@ def source_context(course, point) -> str:
         else:
             references.append(f"{location.get('part', 'Source')} table {location.get('table_index', '?')}")
     pdf_quality_warning = any(location.get('quality') not in {'normal', 'ocr'} for location in locations)
+    unverified_ocr = any(location.get('formula_recognition') == 'unverified_ocr' for location in locations)
     return ('\n[教材来源] ' + source['source_name'] + '\n' + '；'.join(dict.fromkeys(references))
-            + '\n来源快照供追溯；当前教学以用户当前知识点正文为准。图片仅有引用与描述，未进行图像识别，不可声称看到了图片细节。'
+            + '\n来源快照供追溯；当前教学以用户当前知识点正文为准。原始提取层中的图片仅有引用与描述；若没有下方单独标注的原页视觉分析，则未进行图像识别。不可声称当前教师直接看到了图片细节。'
+            + ('\nOCR 中的公式、上下标及图表关系未经验证；解释或推导前须对照原页核对，无法核对时明确说明不确定，不可猜补缺失符号。' if unverified_ocr else '')
             + ('\n文档有未完全解析的内容，不能将其作为已读取事实。' if source['warnings'] or pdf_quality_warning else ''))
 
 
-def preview_source(course, point_id: int | None, offset: int, limit: int) -> dict:
+def preview_source(course, point_id: int | None, offset: int, limit: int, *, page_number: int | None = None, teaching_only: bool = False) -> dict:
     source = source_snapshot(course)
     if source is None:
         return {'available': False, 'documentId': '', 'sourceName': course.source_name,
@@ -220,6 +223,12 @@ def preview_source(course, point_id: int | None, offset: int, limit: int) -> dic
     if point_id is not None:
         ids = set(source.get('point_sources', {}).get(str(point_id), []))
         blocks = [b for b in blocks if b['id'] in ids]
+    if page_number is not None:
+        blocks = [b for b in blocks if b.get('source_location', {}).get('page_number') == page_number]
+    if teaching_only:
+        from .pdf_pages import excluded_pages
+        excluded = excluded_pages(course)
+        blocks = [b for b in blocks if b.get('source_location', {}).get('page_number') not in excluded]
     return {'available': True, 'documentId': source['document_id'], 'sourceName': source['source_name'],
             'sourceType': source['source_type'], 'total': len(blocks), 'offset': offset, 'limit': limit,
             'blocks': deepcopy(blocks[offset:offset + limit]), 'warnings': source['warnings'],

@@ -24,7 +24,7 @@ from ..db.models import (
     LearningSession,
     TeachingProgress,
 )
-from . import classroom_service, learning_record
+from . import classroom_service, learning_record, pdf_pages
 
 
 def now() -> datetime:
@@ -148,7 +148,7 @@ def save(
 
 
 def _next_point(db: Session, course: Course, point: KnowledgePoint) -> KnowledgePoint | None:
-    flat = [item for chapter in course.chapters for item in chapter.knowledge_points]
+    flat = [item for chapter in course.chapters for item in chapter.knowledge_points if pdf_pages.point_enabled(course, item)]
     index = next((i for i, item in enumerate(flat) if item.id == point.id), -1)
     if 0 <= index < len(flat) - 1:
         return flat[index + 1]
@@ -157,11 +157,15 @@ def _next_point(db: Session, course: Course, point: KnowledgePoint) -> Knowledge
 
 def resume_info(db: Session) -> dict | None:
     """最近一次可恢复的学习位置。已完成的知识点自动指向下一个合理位置。"""
-    row = db.scalars(select(LearningBreakpoint).order_by(LearningBreakpoint.updated_at.desc())).first()
+    def eligible(record):
+        point = db.get(KnowledgePoint, record.knowledge_point_id)
+        return point is not None and pdf_pages.is_teaching_point(point)
+
+    row = next((item for item in db.scalars(select(LearningBreakpoint).order_by(LearningBreakpoint.updated_at.desc())) if eligible(item)), None)
     if row is None:
-        activity = db.scalars(
+        activity = next((item for item in db.scalars(
             select(LearningActivity).order_by(LearningActivity.last_heartbeat_at.desc())
-        ).first()
+        ) if eligible(item)), None)
         if activity is None:
             return None
         session_row = db.get(LearningSession, activity.session_id)

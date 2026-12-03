@@ -269,7 +269,7 @@ def get_messages(
     session: Session = Depends(db_session),
 ) -> ApiResponse:
     row = classroom_service.get_session_row(session, session_id)
-    classroom_service.load_entities_for_row(session, row)
+    classroom_service.load_entities_for_row(session, row, require_teaching=False)
     messages = session.scalars(select(ChatMessage).where(
         ChatMessage.session_id == session_id, ChatMessage.id > after_id,
     ).order_by(ChatMessage.id).limit(limit)).all()

@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -15,6 +15,7 @@ import {
 import { courseApi, uploadCourseMaterial } from '@/api'
 import { ApiError } from '@/api/client'
 import SourceDocumentPreview from '@/components/SourceDocumentPreview.vue'
+import PdfPageReview from '@/components/PdfPageReview.vue'
 import { sourceTypeLabel, validateCourseFile } from '@/utils/sourceTypes'
 import type { Chapter, CourseDetail, KnowledgePoint } from '@/api/types'
 
@@ -32,6 +33,13 @@ const dragActive = ref(false)
 const pickedFile = ref<File | null>(null)
 const detail = ref<CourseDetail | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+
+async function refreshPdfSelection(): Promise<void> {
+  const id = detail.value?.id
+  if (!id) return
+  try { const updated = await courseApi.detail(id); if (detail.value?.id === id) detail.value = updated }
+  catch (err) { ElMessage.error(err instanceof ApiError ? err.message : '刷新课程失败，请重试') }
+}
 
 const totalPoints = computed(() => detail.value?.knowledgePointCount ?? 0)
 
@@ -298,7 +306,7 @@ async function applyChapterOrder(ids: number[]): Promise<void> {
 }
 
 async function confirmCreate(): Promise<void> {
-  if (!detail.value) return
+  if (!detail.value || saving.value) return
   if (detail.value.chapters.length === 0) {
     ElMessage.warning('至少保留一个章节才能创建课程')
     return
@@ -335,7 +343,7 @@ function resetUpload(): void {
 </script>
 
 <template>
-  <div class="ml-page">
+  <div class="ml-page" :class="{ 'import-preview': step === 'preview' && detail }">
     <div class="ml-page-head">
       <div>
         <h2 class="ml-page-title">导入学习资料</h2>
@@ -344,7 +352,7 @@ function resetUpload(): void {
           生成的结构需要你确认后才会成为正式课程。
         </p>
       </div>
-      <el-button v-if="step === 'preview'" @click="resetUpload">重新选择文件</el-button>
+      <el-button v-if="step === 'preview'" :disabled="saving" @click="resetUpload">重新选择文件</el-button>
     </div>
 
     <!-- 第一步：选择文件 -->
@@ -404,97 +412,102 @@ function resetUpload(): void {
 
     <!-- 第二步：结构预览与编辑 -->
     <section v-else-if="detail" class="preview-step">
-      <div class="preview-head">
-        <el-input v-model="detail.title" class="title-input" maxlength="200" @blur="saveCourseTitle" @keyup.enter="saveCourseTitle" />
-        <p class="preview-meta">
-          <el-icon :size="13"><Document /></el-icon>
-          <span>{{ detail.sourceName }}</span>
-          <span class="dot">·</span>
-          <span>{{ sourceTypeLabel(detail.sourceType) }}</span>
-          <span class="dot">·</span>
-          <span>{{ formatBytes(detail.sourceBytes) }}</span>
-          <span class="dot">·</span>
-          <span>{{ detail.chapterCount }} 章 / {{ totalPoints }} 知识点 / {{ detail.codeCount }} 代码块</span>
-        </p>
-        <el-alert
-          v-for="warning in detail.warnings"
-          :key="warning"
-          type="warning"
-          :closable="false"
-          show-icon
-          :title="warning"
-          class="preview-warning"
-        />
-      </div>
+      <div class="preview-content" role="region" aria-label="课程结构预览" tabindex="0">
+        <div class="preview-head">
+          <el-input v-model="detail.title" class="title-input" maxlength="200" @blur="saveCourseTitle" @keyup.enter="saveCourseTitle" />
+          <p class="preview-meta">
+            <el-icon :size="13"><Document /></el-icon>
+            <span>{{ detail.sourceName }}</span>
+            <span class="dot">·</span>
+            <span>{{ sourceTypeLabel(detail.sourceType) }}</span>
+            <span class="dot">·</span>
+            <span>{{ formatBytes(detail.sourceBytes) }}</span>
+            <span class="dot">·</span>
+            <span>{{ detail.chapterCount }} 章 / {{ totalPoints }} 知识点 / {{ detail.codeCount }} 代码块</span>
+          </p>
+          <el-alert
+            v-for="warning in detail.warnings"
+            :key="warning"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="warning"
+            class="preview-warning"
+          />
+        </div>
 
-      <div v-loading="saving" class="chapter-list">
-        <article v-for="(chapter, chapterIndex) in detail.chapters" :key="chapter.id" class="chapter">
-          <header class="chapter-head">
-            <span class="chapter-index">{{ String(chapterIndex + 1).padStart(2, '0') }}</span>
-            <el-input
-              v-model="chapter.title"
-              class="chapter-title"
-              maxlength="200"
-              @blur="saveChapterTitle(chapter)"
-              @keyup.enter="saveChapterTitle(chapter)"
-            />
-            <span class="chapter-count">{{ chapter.knowledgePoints.length }} 知识点 · {{ chapter.codeCount }} 代码</span>
-            <div class="chapter-tools">
-              <el-button link :icon="ArrowUp" :disabled="chapterIndex === 0" title="上移" @click="moveChapter(chapterIndex, -1)" />
-              <el-button
-                link
-                :icon="ArrowDown"
-                :disabled="chapterIndex === detail.chapters.length - 1"
-                title="下移"
-                @click="moveChapter(chapterIndex, 1)"
+        <PdfPageReview v-if="detail.sourceType === 'pdf'" :key="detail.id" :course-id="detail.id" @saved="refreshPdfSelection" />
+
+        <div v-loading="saving" class="chapter-list">
+          <article v-for="(chapter, chapterIndex) in detail.chapters" :key="chapter.id" class="chapter">
+            <header class="chapter-head">
+              <span class="chapter-index">{{ String(chapterIndex + 1).padStart(2, '0') }}</span>
+              <el-input
+                v-model="chapter.title"
+                class="chapter-title"
+                maxlength="200"
+                @blur="saveChapterTitle(chapter)"
+                @keyup.enter="saveChapterTitle(chapter)"
               />
-              <el-button link :icon="Plus" title="添加知识点" @click="addPoint(chapter)" />
-              <el-button link type="danger" :icon="Delete" title="删除章节" @click="removeChapter(chapter)" />
-            </div>
-          </header>
-
-          <ul v-if="chapter.knowledgePoints.length" class="point-list">
-            <li v-for="(point, pointIndex) in chapter.knowledgePoints" :key="point.id" class="point">
-              <div class="point-main">
-                <el-input
-                  v-model="point.title"
-                  class="point-title"
-                  maxlength="200"
-                  @blur="savePointTitle(point)"
-                  @keyup.enter="savePointTitle(point)"
-                />
-                <p v-if="point.description" class="point-desc">{{ point.description }}</p>
-                <p v-else class="point-desc muted">（这一段没有正文，只有标题）</p>
-              </div>
-              <el-tag v-if="point.codeCount" size="small" type="info" effect="plain">{{ point.codeCount }} 代码</el-tag>
-              <div class="point-tools">
-                <el-button link :icon="ArrowUp" :disabled="pointIndex === 0" title="上移" @click="movePoint(chapter, pointIndex, -1)" />
+              <span class="chapter-count">{{ chapter.knowledgePoints.length }} 知识点 · {{ chapter.codeCount }} 代码</span>
+              <div class="chapter-tools">
+                <el-button link :icon="ArrowUp" :disabled="chapterIndex === 0" title="上移" @click="moveChapter(chapterIndex, -1)" />
                 <el-button
                   link
                   :icon="ArrowDown"
-                  :disabled="pointIndex === chapter.knowledgePoints.length - 1"
+                  :disabled="chapterIndex === detail.chapters.length - 1"
                   title="下移"
-                  @click="movePoint(chapter, pointIndex, 1)"
+                  @click="moveChapter(chapterIndex, 1)"
                 />
-                <el-button link type="danger" :icon="Close" title="删除知识点" @click="removePoint(point)" />
+                <el-button link :icon="Plus" title="添加知识点" @click="addPoint(chapter)" />
+                <el-button link type="danger" :icon="Delete" title="删除章节" @click="removeChapter(chapter)" />
               </div>
-            </li>
-          </ul>
-          <p v-else class="point-empty">这个章节还没有知识点，点 + 添加一个。</p>
-        </article>
+            </header>
 
-        <button type="button" class="add-chapter" @click="addChapter">
-          <el-icon :size="14"><Plus /></el-icon>
-          添加章节
-        </button>
+            <ul v-if="chapter.knowledgePoints.length" class="point-list">
+              <li v-for="(point, pointIndex) in chapter.knowledgePoints" :key="point.id" class="point">
+                <div class="point-main">
+                  <el-input
+                    v-model="point.title"
+                    class="point-title"
+                    maxlength="200"
+                    @blur="savePointTitle(point)"
+                    @keyup.enter="savePointTitle(point)"
+                  />
+                  <el-tag v-if="point.teachingEnabled === false" size="small" type="info">非教学阅读 · 可恢复</el-tag>
+                  <p v-if="point.description" class="point-desc">{{ point.description }}</p>
+                  <p v-else class="point-desc muted">（这一段没有正文，只有标题）</p>
+                </div>
+                <el-tag v-if="point.codeCount" size="small" type="info" effect="plain">{{ point.codeCount }} 代码</el-tag>
+                <div class="point-tools">
+                  <el-button link :icon="ArrowUp" :disabled="pointIndex === 0" title="上移" @click="movePoint(chapter, pointIndex, -1)" />
+                  <el-button
+                    link
+                    :icon="ArrowDown"
+                    :disabled="pointIndex === chapter.knowledgePoints.length - 1"
+                    title="下移"
+                    @click="movePoint(chapter, pointIndex, 1)"
+                  />
+                  <el-button link type="danger" :icon="Close" title="删除知识点" @click="removePoint(point)" />
+                </div>
+              </li>
+            </ul>
+            <p v-else class="point-empty">这个章节还没有知识点，点 + 添加一个。</p>
+          </article>
+
+          <button type="button" class="add-chapter" @click="addChapter">
+            <el-icon :size="14"><Plus /></el-icon>
+            添加章节
+          </button>
+        </div>
+
+        <SourceDocumentPreview v-if="['docx', 'pptx', 'pdf'].includes(detail.sourceType)" :course-id="detail.id" />
       </div>
-
-      <SourceDocumentPreview v-if="['docx', 'pptx', 'pdf'].includes(detail.sourceType)" :course-id="detail.id" />
 
       <footer class="preview-foot">
         <p class="foot-note">确认后会创建课程记录，并把每个知识点的学习状态初始化为「未学习」。</p>
         <div class="foot-actions">
-          <el-button @click="cancelImport">取消导入</el-button>
+          <el-button :disabled="saving" @click="cancelImport">取消导入</el-button>
           <el-button type="primary" :loading="saving" @click="confirmCreate">确认创建课程</el-button>
         </div>
       </footer>
@@ -503,6 +516,45 @@ function resetUpload(): void {
 </template>
 
 <style scoped>
+/* Keep actions outside the scrollable preview: ancestor overflow makes sticky
+   footers follow the full document instead of the visible viewport. */
+.import-preview {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 52px);
+  padding-bottom: 20px;
+}
+
+.import-preview .ml-page-head {
+  flex-shrink: 0;
+  margin-bottom: 20px;
+}
+
+.preview-step {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.preview-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 0 12px 24px 0;
+}
+
+.preview-content:focus-visible {
+  outline: 2px solid var(--ml-accent);
+  outline-offset: -2px;
+}
+
+@media (max-width: 720px) {
+  .import-preview { height: calc(100dvh - 56px); padding-bottom: 16px; }
+}
+
 .upload-step {
   max-width: 720px;
 }
@@ -738,27 +790,29 @@ function resetUpload(): void {
 }
 
 .preview-foot {
-  position: sticky;
-  bottom: 0;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-top: 20px;
-  padding: 14px 0 8px;
-  background: color-mix(in srgb, var(--ml-bg) 92%, transparent);
-  backdrop-filter: blur(6px);
+  padding: 14px 0 0;
+  background: var(--ml-bg);
   border-top: 1px solid var(--ml-border);
 }
 
 .foot-note {
+  flex: 1 1 260px;
+  margin: 0;
+  line-height: 1.6;
   font-size: 12.5px;
   color: var(--ml-text-3);
 }
 
 .foot-actions {
   display: flex;
+  flex-shrink: 0;
+  margin-left: auto;
   gap: 8px;
 }
 </style>

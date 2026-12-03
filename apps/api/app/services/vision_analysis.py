@@ -55,7 +55,7 @@ async def analyze_material(
     if len(effective_prompt) > 4000:
         raise ValueError("图片问题不能超过 4000 字")
     cache_key = _cache_key(material, config, effective_prompt)
-    existing = session.scalar(select(VisionAnalysis).where(VisionAnalysis.cache_key == cache_key).order_by(VisionAnalysis.id.desc()))
+    existing = session.scalar(select(VisionAnalysis).where(VisionAnalysis.cache_key == cache_key, VisionAnalysis.material_id == material.id).order_by(VisionAnalysis.id.desc()))
     if existing and existing.status == "succeeded" and not force:
         return _payload(existing, cached=True)
 

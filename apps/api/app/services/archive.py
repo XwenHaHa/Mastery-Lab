@@ -27,7 +27,7 @@ from ..db.models import (
     TeachingOperation,
     TeachingProgress,
 )
-from . import classroom_service, learning, mastery
+from . import classroom_service, learning, mastery, pdf_pages
 
 
 def now() -> datetime:
@@ -52,7 +52,7 @@ def _points(db: Session, course_id: int | None = None, chapter_id: int | None = 
         stmt = stmt.where(Chapter.course_id == course_id)
     if chapter_id is not None:
         stmt = stmt.where(KnowledgePoint.chapter_id == chapter_id)
-    return list(db.scalars(stmt.order_by(Chapter.sort_order, KnowledgePoint.sort_order)).all())
+    return [p for p in db.scalars(stmt.order_by(Chapter.sort_order, KnowledgePoint.sort_order)).all() if pdf_pages.is_teaching_point(p)]
 
 
 def _question_text(content: str | None) -> str:
@@ -125,8 +125,11 @@ def overview(db: Session) -> dict:
             if point.mastery_state == mastery.NEEDS_REVIEW or point.learning_status == "review"
         }
     )
+    studied_times = [course.last_studied_at for course in courses]
+    if last_activity is not None:
+        studied_times.append(last_activity.last_heartbeat_at)
     last_studied = max(
-        [value for value in [*(course.last_studied_at for course in courses), *( [last_activity.last_heartbeat_at] if last_activity else [] )] if value is not None],
+        (utc(value) for value in studied_times if value is not None),
         default=None,
     )
 
@@ -138,10 +141,12 @@ def overview(db: Session) -> dict:
         )
     ).all()
     week_seconds = sum(activity.active_seconds for activity in week_activities)
-    week_points = {activity.knowledge_point_id for activity in week_activities}
+    eligible_ids = {point.id for point in points}
+    week_points = {activity.knowledge_point_id for activity in week_activities if activity.knowledge_point_id in eligible_ids}
     week_completed = db.scalar(
         select(func.count(func.distinct(MasteryHistory.knowledge_point_id))).where(
             MasteryHistory.to_state == mastery.INDEPENDENT,
+            MasteryHistory.knowledge_point_id.in_(eligible_ids),
             MasteryHistory.created_at >= _naive_utc(week_start),
             MasteryHistory.created_at <= _naive_utc(week_end),
         )
@@ -178,7 +183,7 @@ def course_progress(db: Session) -> list[dict]:
 
     result: list[dict] = []
     for course in courses:
-        points = [point for chapter in course.chapters for point in chapter.knowledge_points]
+        points = [point for chapter in course.chapters for point in chapter.knowledge_points if pdf_pages.point_enabled(course, point)]
         counts = learning.status_counts(points)
         breakpoint = latest_breakpoints.get(course.id)
         activity = latest_activities.get(course.id)
@@ -195,7 +200,7 @@ def course_progress(db: Session) -> list[dict]:
                 (chapter.title for chapter in course.chapters if chapter.id == position_point.chapter_id), ""
             )
         last_studied = max(
-            [value for value in (course.last_studied_at, activity.last_heartbeat_at if activity else None) if value is not None],
+            (utc(value) for value in (course.last_studied_at, activity.last_heartbeat_at if activity else None) if value is not None),
             default=None,
         )
         result.append(
@@ -491,9 +496,10 @@ def report(db: Session, *, course_id: int | None = None) -> dict:
     )
     if course_id is not None:
         activity_stmt = activity_stmt.where(LearningActivity.course_id == course_id)
+    eligible_ids = {point.id for point in _points(db, course_id=course_id)}
     activities = db.scalars(activity_stmt).all()
     week_seconds = sum(activity.active_seconds for activity in activities)
-    week_points = {activity.knowledge_point_id for activity in activities}
+    week_points = {activity.knowledge_point_id for activity in activities if activity.knowledge_point_id in eligible_ids}
     per_course: dict[int, int] = {}
     for activity in activities:
         per_course[activity.course_id] = per_course.get(activity.course_id, 0) + activity.active_seconds
@@ -505,7 +511,7 @@ def report(db: Session, *, course_id: int | None = None) -> dict:
     if course_id is not None:
         mastery_stmt = mastery_stmt.where(MasteryHistory.course_id == course_id)
     mastery_rows = db.scalars(mastery_stmt.order_by(MasteryHistory.id.desc())).all()
-    completed_points = {row.knowledge_point_id for row in mastery_rows if row.to_state == mastery.INDEPENDENT}
+    completed_points = {row.knowledge_point_id for row in mastery_rows if row.to_state == mastery.INDEPENDENT and row.knowledge_point_id in eligible_ids}
 
     mistake_stmt = select(MistakeRecord).where(MistakeRecord.status == "open")
     if course_id is not None:
@@ -515,13 +521,14 @@ def report(db: Session, *, course_id: int | None = None) -> dict:
     ).all()
 
     course_map = {course.id: course for course in _active_courses(db)}
-    point_map = {point.id: point for point in _points(db)}
+    # History remains readable with original titles, independent of current eligibility.
+    point_map = {point.id: point for point in db.scalars(select(KnowledgePoint).join(Chapter).join(Course).where(Course.status == "active"))}
 
     course_report = None
     if course_id is not None:
         course = course_map.get(course_id)
         if course is not None:
-            points = [point for chapter in course.chapters for point in chapter.knowledge_points]
+            points = [point for chapter in course.chapters for point in chapter.knowledge_points if pdf_pages.point_enabled(course, point)]
             counts = learning.status_counts(points)
             course_report = {
                 "courseId": course.id,
@@ -534,9 +541,9 @@ def report(db: Session, *, course_id: int | None = None) -> dict:
                     {
                         "chapterId": chapter.id,
                         "title": chapter.title,
-                        "knowledgePointCount": len(chapter.knowledge_points),
+                        "knowledgePointCount": sum(pdf_pages.point_enabled(course, point) for point in chapter.knowledge_points),
                         "completedPoints": sum(
-                            1 for point in chapter.knowledge_points if point.learning_status == "completed"
+                            1 for point in chapter.knowledge_points if point.learning_status == "completed" and pdf_pages.point_enabled(course, point)
                         ),
                         "progress": learning.progress_from_counts(learning.status_counts(chapter.knowledge_points)),
                     }

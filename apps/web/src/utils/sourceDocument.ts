@@ -13,6 +13,8 @@ export function safeSourceHref(value: unknown): string {
 
 export function sourceDocumentQuery(query: SourceDocumentQuery = {}): string {
   const search = new URLSearchParams()
+  if (Number.isSafeInteger(query.pageNumber) && (query.pageNumber ?? 0) > 0) search.set('pageNumber', String(query.pageNumber))
+  if (query.teachingOnly) search.set('teachingOnly', 'true')
   if (Number.isSafeInteger(query.pointId) && (query.pointId ?? 0) > 0) search.set('pointId', String(query.pointId))
   search.set('offset', String(Number.isSafeInteger(query.offset) ? Math.max(0, query.offset!) : 0))
   search.set('limit', String(Number.isSafeInteger(query.limit) ? Math.max(1, Math.min(200, query.limit!)) : 100))

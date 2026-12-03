@@ -42,7 +42,15 @@ def build_context_block(
     limit = context_chars or settings.classroom_context_chars
     point_id = getattr(point, "id", None)
     unified = get_teaching_material(course, point_id=point_id) if point_id is not None else {"available": False, "nodes": []}
+    from .pdf_pages import point_blocks, excluded_pages, require_teaching_point
+    require_teaching_point(course, point)
+    excluded = excluded_pages(course)
     content = (point.content or '').strip()
+    blocks = point_blocks(course, point)
+    if any(b.get("source_location", {}).get("page_number") in excluded for b in blocks):
+        content = "\n".join(b.get("content", {}).get("text", "") for b in point_blocks(course, point, included_only=True))
+    unified["nodes"] = [n for n in unified["nodes"] if n.get("source_location", {}).get("page_number") not in excluded]
+    unified["diagrams"] = [d for d in unified.get("diagrams", []) if d.get("source_location", {}).get("page_number") not in excluded]
     truncated = False
     if getattr(course, 'source_type', '') == 'pptx' and '[演讲者备注]' in content:
         body, notes = content.rsplit('[演讲者备注]', 1)
@@ -94,6 +102,10 @@ def build_context_block(
     note = source_context(course, point)
     if note:
         lines.append(note)
+    from .source_vision import teaching_context
+    vision_note = teaching_context(course, point)
+    if vision_note:
+        lines.append(vision_note)
     return "\n".join(lines)
 
 

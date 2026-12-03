@@ -27,7 +27,7 @@ from ..schemas.classroom import (
     ClassroomSessionOut,
 )
 from ..schemas.course import StatusCounts
-from . import learning, stream_registry
+from . import learning, stream_registry, pdf_pages
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +53,10 @@ def _counts_model(counts: dict[str, int]) -> StatusCounts:
 
 
 def _all_points(course: Course) -> list[KnowledgePoint]:
-    return [point for chapter in course.chapters for point in chapter.knowledge_points]
+    return [point for chapter in course.chapters for point in chapter.knowledge_points if pdf_pages.point_enabled(course, point)]
 
 
-def load_entities(session: Session, course_id: int, point_id: int) -> tuple[Course, Chapter, KnowledgePoint]:
+def load_entities(session: Session, course_id: int, point_id: int, *, require_teaching: bool = True) -> tuple[Course, Chapter, KnowledgePoint]:
     """校验课程存在、课程已创建完成、知识点确实属于该课程。"""
     course = session.get(Course, course_id)
     if course is None or course.status != ACTIVE_COURSE_STATUS:
@@ -68,11 +68,13 @@ def load_entities(session: Session, course_id: int, point_id: int) -> tuple[Cour
     if chapter is None or chapter.course_id != course.id:
         # 不暴露「这个 ID 在别的课程里」，统一按不属于当前课程处理
         raise NotFoundError(f"知识点 {point_id} 不属于课程 {course_id}")
+    if require_teaching:
+        pdf_pages.require_teaching_point(course, point)
     return course, chapter, point
 
 
-def load_entities_for_row(session: Session, row: LearningSession) -> tuple[Course, Chapter, KnowledgePoint]:
-    return load_entities(session, row.course_id, row.knowledge_point_id)
+def load_entities_for_row(session: Session, row: LearningSession, *, require_teaching: bool = True) -> tuple[Course, Chapter, KnowledgePoint]:
+    return load_entities(session, row.course_id, row.knowledge_point_id, require_teaching=require_teaching)
 
 
 def get_session_row(session: Session, session_id: int) -> LearningSession:
@@ -160,7 +162,8 @@ def to_context_out(session: Session, course: Course, point: KnowledgePoint) -> C
 
 
 def to_session_out(session: Session, row: LearningSession) -> ClassroomSessionOut:
-    course, _chapter, point = load_entities_for_row(session, row)
+    # Historical messages remain readable; write/teaching paths retain the guard.
+    course, _chapter, point = load_entities_for_row(session, row, require_teaching=False)
     model = resolve_model(session, row.model_config_id)
     streaming = stream_registry.is_active(row.id)
     return ClassroomSessionOut(

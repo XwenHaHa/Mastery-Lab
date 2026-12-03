@@ -34,6 +34,8 @@ import { renderMarkdown } from '@/utils/markdown'
 import { useTeachingMetaStore } from '@/stores/teachingMeta'
 import TeachingFlowPanel from '@/components/TeachingFlowPanel.vue'
 import ActivityRenderer from '@/components/ActivityRenderer.vue'
+import PdfSourcePage from '@/components/PdfSourcePage.vue'
+import { teachingPoints } from '@/utils/pdfPages'
 
 interface QuickAction {
   id: string
@@ -55,6 +57,8 @@ const router = useRouter()
 
 const courseId = computed(() => Number(route.params.id))
 const course = ref<CourseDetail | null>(null)
+const sourceOpen = ref(false)
+const teachingChapters = computed(() => (course.value?.chapters ?? []).filter(chapter => teachingPoints(chapter.knowledgePoints).length))
 const session = ref<ClassroomSession | null>(null)
 const messages = ref<ChatMessage[]>([])
 const activePointId = ref<number | null>(null)
@@ -329,7 +333,7 @@ function saveOnExit(): void {
 
 const flatPoints = computed(() =>
   (course.value?.chapters ?? []).flatMap((chapter) =>
-    chapter.knowledgePoints.map((point) => ({ point, chapterTitle: chapter.title })),
+    teachingPoints(chapter.knowledgePoints).map((point) => ({ point, chapterTitle: chapter.title })),
   ),
 )
 
@@ -382,6 +386,7 @@ onBeforeUnmount(() => {
 })
 
 async function bootstrap(): Promise<void> {
+  sourceOpen.value = false
   const currentCourse = ++courseSeq
   sessionSeq += 1
   abortStream()
@@ -413,7 +418,11 @@ async function bootstrap(): Promise<void> {
       flatPoints.value.find((item) => item.point.learningStatus !== 'completed')?.point.id ?? null
     const target = validQuery ?? firstOpen ?? flatPoints.value[0]?.point.id ?? null
     if (target === null) {
-      errorMessage.value = '这门课程还没有知识点，请先在课程详情里添加内容'
+      const excludedPdfPages = detail.sourceType === 'pdf'
+        && detail.chapters.some(chapter => chapter.knowledgePoints.some(point => point.teachingEnabled === false))
+      errorMessage.value = excludedPdfPages
+        ? '当前没有参与教学的学习点，请在课程详情的 PDF 页面筛选中恢复页面。'
+        : '这门课程还没有知识点，请先在课程详情里添加内容'
       return
     }
     await selectPoint(target, { updateUrl: true })
@@ -857,7 +866,7 @@ function isPointActive(point: KnowledgePoint): boolean {
 }
 
 function chapterPoints(chapter: Chapter): KnowledgePoint[] {
-  return chapter.knowledgePoints
+  return teachingPoints(chapter.knowledgePoints)
 }
 </script>
 
@@ -892,12 +901,12 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
         </header>
 
         <nav class="catalog-body" aria-label="课程目录">
-          <div v-for="(chapter, chapterIndex) in course?.chapters" :key="chapter.id" class="chapter-group">
+          <div v-for="(chapter, chapterIndex) in teachingChapters" :key="chapter.id" class="chapter-group">
             <button class="chapter-row" type="button" :aria-expanded="!collapsed.has(chapter.id)" @click="toggleChapter(chapter.id)">
               <span class="chevron" :class="{ open: !collapsed.has(chapter.id) }">›</span>
               <span class="chapter-index">{{ String(chapterIndex + 1).padStart(2, '0') }}</span>
               <span class="chapter-name">{{ chapter.title }}</span>
-              <span class="chapter-count">{{ chapter.knowledgePoints.length }}</span>
+              <span class="chapter-count">{{ chapterPoints(chapter).length }}</span>
             </button>
             <ul v-show="!collapsed.has(chapter.id)" class="point-list">
               <li v-for="point in chapterPoints(chapter)" :key="point.id">
@@ -933,12 +942,13 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
               {{ session?.point.chapterTitle ?? '正在载入章节' }}
               <template v-if="flatIndex >= 0">
                 <span class="dot">·</span>
-                第 {{ flatIndex + 1 }} / {{ flatPoints.length }} 个知识点
+                第 {{ flatIndex + 1 }} / {{ flatPoints.length }} 个学习点
               </template>
             </p>
             <h1>{{ session?.point.title ?? '正在打开学习教室' }}</h1>
           </div>
           <div class="stage-actions">
+            <el-button v-if="course?.sourceType === 'pdf'" size="small" :aria-expanded="sourceOpen" aria-controls="lesson-source" @click="sourceOpen = !sourceOpen">{{ sourceOpen ? '收起原页' : '展开原页' }}</el-button>
             <div v-if="session" class="learning-status-actions">
               <span class="ml-status" :class="statusClass(pointStatus)" role="status">{{ statusLabel(pointStatus) }}</span>
             </div>
@@ -971,6 +981,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
 
         <TeachingFlowPanel v-if="teaching" :state="teaching" :busy="busy" :control-busy="controlBusy" :has-model="Boolean(session?.model)" @action="teachingAction" />
 
+        <div class="teaching-workspace" :class="{ 'with-source': course?.sourceType === 'pdf' && sourceOpen && activePointId }">
         <div v-loading="loadingCourse || loadingSession" class="conversation" ref="messagesEl" @scroll="onScroll">
           <div class="conversation-inner">
             <div v-if="errorMessage" role="alert" class="stream-error">{{ errorMessage }}</div>
@@ -1025,6 +1036,11 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
               <p>老师会先讲清楚它解决什么问题，再给出完整示例，最后逐步解释关键步骤。</p>
             </div>
           </div>
+        </div>
+
+        <aside v-if="course?.sourceType === 'pdf' && sourceOpen && activePointId" id="lesson-source" class="lesson-source" aria-label="教材原页面板">
+          <PdfSourcePage :key="`${courseId}-${activePointId}`" :course-id="courseId" :point-id="activePointId" :models="models" :busy="busy || controlBusy" />
+        </aside>
         </div>
 
         <footer class="composer">
@@ -1192,6 +1208,11 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
 </template>
 
 <style scoped>
+.teaching-workspace { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.teaching-workspace .conversation { min-width: 0; }
+.lesson-source { flex: 0 0 46%; min-width: 280px; overflow: auto; border-left: 1px solid var(--ml-border); background: var(--ml-bg-soft); }
+@media (max-width: 1100px) { .teaching-workspace.with-source { flex-direction: column; overflow-y: auto; } .with-source .conversation { flex: 0 0 auto; overflow: visible; } .lesson-source { flex: 0 0 auto; min-width: 0; border-left: 0; border-top: 1px solid var(--ml-border); } }
+
 .classroom {
   --catalog-w: 248px;
   --info-w: 300px;

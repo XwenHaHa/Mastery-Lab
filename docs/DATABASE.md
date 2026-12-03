@@ -422,3 +422,12 @@ PPTX 继续使用 `courses.source_type='pptx'`、`source_file/source_sha256/sour
 课程图片 API 在读取素材前强制校验 `course_id + material_id`。删除图片时数据库级联删除其分析结果。图片访问仍由本地素材文件系统提供，视觉请求仅在用户点击分析后经后端把原图以 Data URL 发送给选定的 OpenAI 兼容 API；图片与密钥不写入日志或前端持久化。
 
 - **v10 → v11（P3.1）**：`create_all()` 幂等创建 `vision_analyses` 表；不改写已有课程、素材文件或学习记录。API lifespan 成功后把 `app_settings.schema_version` 更新为 `11`。
+
+## PDF 教学页面范围与视觉引用（2026-12-03）
+
+无新增表、列或 schema migration。现有 `courses.parse_meta.source_document` 增加两个可选字段：
+
+- `page_selection = {revision, pages: {原页码字符串: {role, included}}}`：旧快照缺省视为全部保留（revision 0），新导入采用保守建议（revision 1）。保存完整页集时使用数据库写锁与 revision 冲突检查；不删除 `blocks`、`point_sources` 或改动知识点排序。
+- `point_vision = {知识点 ID 字符串: {素材 ID 字符串: {analysis_id}}}`：复用已有 `vision_analyses` 成功记录，读取时校验素材存在、课程归属、图片 hash 与当前教学页范围；无效引用不进入教学上下文。
+
+教学开关不改写原有学习状态、会话与掌握历史。当前教学计数按有效点投影，历史事件与学习时长保留；恢复页面会重新纳入当前统计。详细接口、示例和验收见 `PDF_CLASSROOM_PAGES.md`。

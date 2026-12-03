@@ -20,6 +20,8 @@ import {
 import { courseLibraryApi, materialApi, modelApi } from '@/api'
 import { ApiError } from '@/api/client'
 import SourceDocumentPreview from '@/components/SourceDocumentPreview.vue'
+import PdfPageReview from '@/components/PdfPageReview.vue'
+import { teachingPoints } from '@/utils/pdfPages'
 import { sourceTypeLabel } from '@/utils/sourceTypes'
 import type {
   Chapter,
@@ -182,7 +184,7 @@ async function pickInitialPoint(): Promise<void> {
   const query = route.query.point
   const fromQuery = query ? Number(query) : NaN
   const recent = progress.value?.recent?.[0]?.pointId ?? null
-  const firstOpen = flatPoints.value.find((item) => item.point.learningStatus !== 'completed')?.point.id ?? null
+  const firstOpen = flatPoints.value.find((item) => item.point.teachingEnabled !== false && item.point.learningStatus !== 'completed')?.point.id ?? null
   const target =
     (Number.isFinite(fromQuery) && flatPoints.value.some((item) => item.point.id === fromQuery) ? fromQuery : null) ??
     (recent && flatPoints.value.some((item) => item.point.id === recent) ? recent : null) ??
@@ -631,10 +633,13 @@ async function goNeighbor(direction: 'prev' | 'next'): Promise<void> {
 }
 
 function enterClassroom(): void {
+  const eligible = (course.value?.chapters ?? []).flatMap(chapter => teachingPoints(chapter.knowledgePoints))
+  const target = eligible.find(point => point.id === selectedPointId.value) ?? eligible.find(point => point.learningStatus !== 'completed') ?? eligible[0]
+  if (!target) { ElMessage.info('当前没有参与教学的页面，请先在 PDF 页面筛选中恢复正文页。'); return }
   void router.push({
     name: 'classroom',
     params: { id: courseId.value },
-    query: selectedPointId.value ? { point: String(selectedPointId.value) } : {},
+    query: { point: String(target.id) },
   })
 }
 
@@ -699,6 +704,8 @@ function masteryClass(state: string): string {
           class="detail-warning"
         />
       </header>
+
+      <PdfPageReview v-if="course.sourceType === 'pdf'" :key="courseId" :course-id="courseId" @saved="load" />
 
       <!-- 进度概览 -->
       <section class="overview">
@@ -856,7 +863,7 @@ function masteryClass(state: string): string {
                     class="point-mastery"
                     :class="masteryClass(point.masteryState)"
                   >{{ point.masteryLabel }}</span>
-                  <span class="point-status">{{ statusLabel(point.learningStatus) }}</span>
+                  <span class="point-status">{{ point.teachingEnabled === false ? '非教学阅读' : statusLabel(point.learningStatus) }}</span>
                 </button>
                 <div class="row-tools">
                   <el-button
@@ -903,7 +910,8 @@ function masteryClass(state: string): string {
               <p v-if="pointDetail.description" class="reader-desc">{{ pointDetail.description }}</p>
             </div>
 
-            <div class="status-bar">
+            <p v-if="pointDetail.teachingEnabled === false" class="reader-desc">此页为非教学阅读：保留原文和历史记录，不参与提问、学习进度与掌握度统计。可在上方页面筛选中恢复。</p>
+            <div v-else class="status-bar">
               <span class="status-bar-label">学习状态</span>
               <div class="status-switch">
                 <button

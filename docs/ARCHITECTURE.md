@@ -379,3 +379,16 @@ SQLite: learning_activities / learning_breakpoints / mastery_history /
 `.pptx` 上传 → 扩展名/MIME/ZIP signature/20 MiB 上传上限校验 → 服务端 UUID 原件保存 → `pptx_package` 在不落地解压文件的情况下按独立预算读取 OOXML、拒绝路径逃逸/重复 part/DTD/宏 → 按 presentation 的 slide relationship 顺序解析 shape tree → 每页形成一个来源块与知识点 → 图片按内容哈希去重并暂存 Material → 保存行列/合并信息、EMUs、notes 和页码映射 → 同一 SQLite 事务确认课程草稿。
 
 前端复用 `SourceDocumentPreview`，PPTX 专用组件按页导航并以浏览器原生图片元素读取受课程权限校验的素材内容 URL；表格以网格呈现，备注单独折叠。只展示 OOXML 解析结果，不声称原版式还原。教学上下文读取当前点内容、素材 ID 白名单与来源页码；图片提示明确“未进行图像识别”。所有限制、回归证据及已知边界见 `P22_DELIVERY_REPORT.md`。无数据库 schema 变更或新增运行依赖。
+
+
+## PDF 课堂来源与教学范围（2026-12-03）
+
+在既有 PDF 快照/素材与统一教材节点之上增加可恢复的教学投影，不另建课程模型、不重写原始来源：
+
+- `services/pdf_pages.py` 管理本地保守分类、原页参与开关、revision 和当前点教学资格；教学入口/导航/统计统一使用该资格。未建立映射的旧内容保守允许。
+- `PdfPageReview.vue` 在导入草稿与课程详情提供只读预览、建议填入、逐页原图、显式保存和恢复；旧课不自动采用建议。
+- `PdfSourcePage.vue` 显示当前学习点的参与教学页，支持原图/放大/跨页/失败提示，OCR 只做辅助；带过期响应防护，不因切页自动调用视觉模型。
+- `services/source_vision.py` 复用现有视觉 provider，只在用户点击时提交当前原页；请求前和网络返回后校验当前点/素材/教学范围，成功结果进入后续教学参考上下文。非成功/已移除/已排除/图片 hash 变化的引用不作为依据。
+- 教学正文、规范来源节点和 diagrams 过滤排除页；现有会话只读历史仍可访问，重新进入该页教学需先恢复。当前掌握统计过滤，历史事件和时长不删除。
+
+仅显示原页不会发送图片到模型；原有文字教学调用不受这项限制替代。当前仍是逐页组织，分类是可编辑的本地建议，公式正确性与真实视觉模型尚未验收。详见 `PDF_CLASSROOM_PAGES.md`。
