@@ -5,6 +5,11 @@ import { ElMessage } from 'element-plus'
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowDown,
+  ArrowUp,
+  ChatDotRound,
+  Close,
+  FullScreen,
   Expand,
   Fold,
   Menu,
@@ -38,6 +43,7 @@ import PdfSourcePage from '@/components/PdfSourcePage.vue'
 import PrivacyToggle from '@/components/PrivacyToggle.vue'
 import { teachingPoints } from '@/utils/pdfPages'
 import { createRequestId } from '@/utils/requestId'
+import { useClassroomLayout } from '@/composables/useClassroomLayout'
 
 interface QuickAction {
   id: string
@@ -59,7 +65,6 @@ const router = useRouter()
 
 const courseId = computed(() => Number(route.params.id))
 const course = ref<CourseDetail | null>(null)
-const sourceOpen = ref(false)
 const teachingChapters = computed(() => (course.value?.chapters ?? []).filter(chapter => teachingPoints(chapter.knowledgePoints).length))
 const session = ref<ClassroomSession | null>(null)
 const messages = ref<ChatMessage[]>([])
@@ -90,12 +95,97 @@ const autosaveLabel = computed(() => {
 })
 
 const collapsed = ref<Set<number>>(new Set())
-const catalogOpen = ref(typeof window === 'undefined' || window.innerWidth >= 980)
-const infoOpen = ref(typeof window === 'undefined' || window.innerWidth >= 1200)
+const {
+  catalogOpen, infoOpen, sourceOpen, focusMode,
+  catalogVisible, infoVisible, sourceVisible, composerVisible,
+  toggleFocus, setComposerOpen,
+} = useClassroomLayout()
+const composerLabel = computed(() => teaching.value?.currentQuestion ? '回答老师的问题' : '向老师提问')
 const shouldStick = ref(true)
 
 const messagesEl = ref<HTMLElement | null>(null)
-const composerRef = ref<{ focus: () => void } | null>(null)
+const composerEl = ref<HTMLElement | null>(null)
+const catalogToggleRef = ref<HTMLButtonElement | null>(null)
+const catalogCloseRef = ref<HTMLButtonElement | null>(null)
+const focusToggleRef = ref<HTMLButtonElement | null>(null)
+const composerRevealRef = ref<HTMLButtonElement | null>(null)
+const focusComposerRef = ref<HTMLButtonElement | null>(null)
+let restoringLayout = false
+let layoutRevision = 0
+let layoutFrame: number | undefined
+
+// Narrow layouts stack the PDF below the lecture and scroll the shared workspace.
+function readingViewport(): HTMLElement | null {
+  const el = messagesEl.value
+  if (!el) return null
+  return getComputedStyle(el).overflowY === 'visible' ? el.parentElement : el
+}
+
+// Capture before Vue changes panel visibility; restore relative to the same prose block
+// after wrapping/height changes. Never scroll a reader back to an earlier focus snapshot.
+watch([catalogVisible, infoVisible, sourceVisible, composerVisible, focusMode], () => {
+  const el = messagesEl.value
+  const viewport = readingViewport()
+  if (!el || !viewport) return
+  const revision = ++layoutRevision
+  const top = viewport.getBoundingClientRect().top
+  const blocks = Array.from(el.querySelectorAll<HTMLElement>('.turn-head, .turn-body > *, .student-text'))
+  // Prefer a nearby visible block start. An almost-scrolled-away paragraph can
+  // shrink when the source panel closes and otherwise pull the next heading offscreen.
+  const anchor = blocks.find(node => {
+    const y = node.getBoundingClientRect().top
+    return y >= top && y <= top + 80
+  }) ?? blocks.find(node => node.getBoundingClientRect().bottom > top + 1)
+  const rect = anchor?.getBoundingClientRect()
+  const offset = rect ? rect.top - top : 0
+  const height = rect?.height ?? 0
+  const scrollTop = viewport.scrollTop
+  const stick = shouldStick.value
+  restoringLayout = true
+  void nextTick(() => {
+    if (revision !== layoutRevision || messagesEl.value !== el) return
+    const nextViewport = readingViewport()
+    if (!nextViewport) return
+    const nextRect = anchor?.isConnected ? anchor.getBoundingClientRect() : null
+    const nextOffset = offset < 0 && height > 0 && nextRect ? offset * nextRect.height / height : offset
+    const target = nextRect
+      ? nextViewport.scrollTop + nextRect.top - nextViewport.getBoundingClientRect().top - nextOffset
+      : scrollTop
+    nextViewport.scrollTo({ top: target, behavior: 'instant' })
+    shouldStick.value = stick
+    if (layoutFrame !== undefined) window.cancelAnimationFrame(layoutFrame)
+    layoutFrame = window.requestAnimationFrame(() => { restoringLayout = false })
+  })
+})
+
+function setCatalogExpanded(open: boolean): void {
+  catalogOpen.value = open
+  void nextTick(() => (open ? catalogCloseRef.value : catalogToggleRef.value)?.focus({ preventScroll: true }))
+}
+
+function toggleFocusMode(): void {
+  toggleFocus()
+  void nextTick(() => focusToggleRef.value?.focus({ preventScroll: true }))
+}
+
+function setComposerExpanded(open: boolean): void {
+  setComposerOpen(open)
+  void nextTick(() => {
+    const target = open
+      ? composerEl.value?.querySelector<HTMLElement>('.composer-box textarea:not(:disabled), .composer-box input:not(:disabled), .composer-box button:not(:disabled)')
+      : focusMode.value ? focusComposerRef.value : composerRevealRef.value
+    target?.focus({ preventScroll: true })
+  })
+}
+
+function onLayoutKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !focusMode.value) return
+  // Dialogs/selects and the global privacy shield own their Escape key first.
+  const overlays = document.querySelectorAll<HTMLElement>('.el-overlay-dialog, .el-image-viewer__wrapper, [role="listbox"]')
+  if (Array.from(overlays).some(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')) return
+  event.preventDefault()
+  toggleFocusMode()
+}
 
 let controller: AbortController | null = null
 let sessionSeq = 0
@@ -373,10 +463,14 @@ watch([draft, inputMode], ([value, mode]) => {
 
 onMounted(() => {
   bindActivityListeners()
+  window.addEventListener('keydown', onLayoutKeydown)
   teachingMeta.ensureLoaded()
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onLayoutKeydown)
+  layoutRevision += 1
+  if (layoutFrame !== undefined) window.cancelAnimationFrame(layoutFrame)
   saveOnExit()
   stopHeartbeat()
   activityId = null
@@ -823,7 +917,7 @@ function onQuick(action: QuickAction): void {
   }
   if (action.id === 'question') {
     inputMode.value = 'ASK'
-    void nextTick(() => composerRef.value?.focus())
+    setComposerExpanded(true)
     return
   }
   if (action.prompt) void send(action.prompt)
@@ -836,16 +930,24 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function onScroll(): void {
+  if (restoringLayout) return
   const el = messagesEl.value
-  if (!el) return
-  shouldStick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 90
+  const viewport = readingViewport()
+  if (!el || !viewport) return
+  shouldStick.value = viewport === el
+    ? el.scrollHeight - el.scrollTop - el.clientHeight < 90
+    // A negative gap means the reader has moved past the lecture into the PDF.
+    : Math.abs(el.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom) < 90
 }
 
 function scrollToBottom(force = false): void {
-  if (!force && !shouldStick.value) return
+  if (!force && (!shouldStick.value || restoringLayout)) return
   void nextTick(() => {
     const el = messagesEl.value
-    if (el) el.scrollTop = el.scrollHeight
+    const viewport = readingViewport()
+    if (!el || !viewport) return
+    viewport.scrollTop = viewport === el ? el.scrollHeight
+      : viewport.scrollTop + el.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom
   })
 }
 
@@ -883,7 +985,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
 </script>
 
 <template>
-  <div class="classroom" :class="{ 'info-collapsed': !infoOpen }">
+  <div class="classroom" :class="{ 'catalog-collapsed': !catalogVisible, 'info-collapsed': !infoVisible, 'is-focused': focusMode }">
     <div v-if="errorMessage && !course" class="page-state">
       <div class="ml-empty">
         <h3>学习教室暂时不可用</h3>
@@ -894,13 +996,18 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
     </div>
 
     <template v-else>
-      <button v-if="catalogOpen" class="catalog-backdrop" type="button" aria-label="关闭课程目录" @click="catalogOpen = false" />
-      <aside class="catalog" :class="{ open: catalogOpen }">
+      <button v-if="catalogVisible" class="catalog-backdrop" type="button" aria-label="关闭课程目录" @click="setCatalogExpanded(false)" />
+      <aside v-show="catalogVisible" id="classroom-catalog" class="catalog" :class="{ open: catalogVisible }">
         <header class="catalog-head">
-          <button class="back-link" type="button" @click="goCourse">
-            <el-icon :size="13"><ArrowLeft /></el-icon>
-            课程详情
-          </button>
+          <div class="catalog-navigation">
+            <button class="back-link" type="button" @click="goCourse">
+              <el-icon :size="13"><ArrowLeft /></el-icon>
+              课程详情
+            </button>
+            <button ref="catalogCloseRef" class="icon-btn" type="button" title="收起课程目录" aria-label="收起课程目录" aria-controls="classroom-catalog" :aria-expanded="catalogVisible" @click="setCatalogExpanded(false)">
+              <el-icon :size="16"><Fold /></el-icon>
+            </button>
+          </div>
           <p class="catalog-kicker">AI 学习教室</p>
           <h2 class="catalog-title">
             <span v-if="course?.icon" class="catalog-icon">{{ course.icon }}</span>
@@ -946,11 +1053,11 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
       <!-- 中：AI 教学区 -->
       <section class="stage">
         <header class="stage-head">
-          <button class="icon-btn nav-toggle" type="button" aria-label="打开课程目录" @click="catalogOpen = !catalogOpen">
+          <button v-if="!focusMode && !catalogVisible" ref="catalogToggleRef" class="icon-btn nav-toggle" type="button" title="展开课程目录" aria-label="展开课程目录" aria-controls="classroom-catalog" :aria-expanded="catalogVisible" @click="setCatalogExpanded(true)">
             <el-icon :size="16"><Menu /></el-icon>
           </button>
           <div class="stage-title">
-            <p class="stage-eyebrow">
+            <p v-if="!focusMode" class="stage-eyebrow">
               {{ session?.point.chapterTitle ?? '正在载入章节' }}
               <template v-if="flatIndex >= 0">
                 <span class="dot">·</span>
@@ -960,12 +1067,20 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
             <h1>{{ session?.point.title ?? '正在打开学习教室' }}</h1>
           </div>
           <div class="stage-actions">
+            <TeachingFlowPanel v-if="focusMode && teaching" compact :state="teaching" :busy="busy" :control-busy="controlBusy" :has-model="Boolean(session?.model)" @action="teachingAction" />
+            <button v-if="focusMode" ref="focusComposerRef" class="layout-btn" type="button" :aria-expanded="composerVisible" aria-controls="classroom-composer" @click="setComposerExpanded(!composerVisible)">
+              <el-icon :size="15"><ChatDotRound /></el-icon>
+              {{ composerVisible ? '收起提问' : composerLabel }}
+              <span v-if="draft && !composerVisible" class="draft-dot" title="有未发送草稿" aria-hidden="true" />
+            </button>
+            <el-button v-if="focusMode && !composerVisible && (streaming || session?.streaming || stopping)" size="small" type="danger" plain :icon="VideoPause" :loading="stopping" @click="stopGenerating">停止生成</el-button>
             <PrivacyToggle />
-            <el-button v-if="course?.sourceType === 'pdf'" size="small" :aria-expanded="sourceOpen" aria-controls="lesson-source" @click="sourceOpen = !sourceOpen">{{ sourceOpen ? '收起原页' : '展开原页' }}</el-button>
-            <div v-if="session" class="learning-status-actions">
+            <el-button v-if="!focusMode && course?.sourceType === 'pdf'" size="small" :aria-expanded="sourceOpen" aria-controls="lesson-source" @click="sourceOpen = !sourceOpen">{{ sourceOpen ? '收起原页' : '展开原页' }}</el-button>
+            <div v-if="session && !focusMode" class="learning-status-actions">
               <span class="ml-status" :class="statusClass(pointStatus)" role="status">{{ statusLabel(pointStatus) }}</span>
             </div>
             <el-button
+              v-if="!focusMode"
               link
               :icon="ArrowLeft"
               :disabled="!session?.point.previousId"
@@ -974,6 +1089,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
               @click="session?.point.previousId && selectPoint(session.point.previousId)"
             />
             <el-button
+              v-if="!focusMode"
               link
               :icon="ArrowRight"
               :disabled="!session?.point.nextId"
@@ -981,20 +1097,25 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
               aria-label="下一个知识点"
               @click="session?.point.nextId && selectPoint(session.point.nextId)"
             />
-            <button v-if="!infoOpen" class="icon-btn" type="button" aria-label="展开学习信息" @click="infoOpen = true">
+            <button v-if="!focusMode && !infoOpen" class="icon-btn" type="button" aria-label="展开学习信息" @click="infoOpen = true">
               <el-icon :size="15"><Expand /></el-icon>
+            </button>
+            <button ref="focusToggleRef" class="layout-btn focus-toggle" type="button" :aria-pressed="focusMode" :title="focusMode ? '退出专注（Esc）' : '专注讲课：只看讲解内容'" @click="toggleFocusMode">
+              <el-icon :size="15"><Close v-if="focusMode" /><FullScreen v-else /></el-icon>
+              {{ focusMode ? '退出专注' : '专注讲课' }}
+              <kbd v-if="focusMode" class="focus-shortcut" aria-hidden="true">Esc</kbd>
             </button>
           </div>
         </header>
 
-        <div v-if="resumeNotice" class="resume-note" role="status">
+        <div v-show="!focusMode" v-if="resumeNotice" class="resume-note" role="status">
           <span>{{ resumeNotice }}</span>
           <button type="button" @click="resumeNotice = ''">知道了</button>
         </div>
 
-        <TeachingFlowPanel v-if="teaching" :state="teaching" :busy="busy" :control-busy="controlBusy" :has-model="Boolean(session?.model)" @action="teachingAction" />
+        <TeachingFlowPanel v-show="!focusMode" v-if="teaching" :state="teaching" :busy="busy" :control-busy="controlBusy" :has-model="Boolean(session?.model)" @action="teachingAction" />
 
-        <div class="teaching-workspace" :class="{ 'with-source': course?.sourceType === 'pdf' && sourceOpen && activePointId }">
+        <div class="teaching-workspace" :class="{ 'with-source': course?.sourceType === 'pdf' && sourceVisible && activePointId }" @scroll.self="onScroll">
         <div v-loading="loadingCourse || loadingSession" class="conversation" ref="messagesEl" @scroll="onScroll">
           <div class="conversation-inner">
             <div v-if="errorMessage" role="alert" class="stream-error">{{ errorMessage }}</div>
@@ -1051,12 +1172,22 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
           </div>
         </div>
 
-        <aside v-if="course?.sourceType === 'pdf' && sourceOpen && activePointId" id="lesson-source" class="lesson-source" aria-label="教材原页面板">
+        <aside v-show="sourceVisible" v-if="course?.sourceType === 'pdf' && sourceOpen && activePointId" id="lesson-source" class="lesson-source" aria-label="教材原页面板">
           <PdfSourcePage :key="`${courseId}-${activePointId}`" :course-id="courseId" :point-id="activePointId" :models="models" :busy="busy || controlBusy" />
         </aside>
         </div>
 
-        <footer class="composer">
+        <div v-if="!composerVisible && !focusMode" class="composer-peek">
+          <button ref="composerRevealRef" class="layout-btn" type="button" :aria-expanded="composerVisible" aria-controls="classroom-composer" @click="setComposerExpanded(true)">
+            <el-icon :size="15"><ChatDotRound /></el-icon>
+            {{ composerLabel }}
+            <el-icon :size="13"><ArrowUp /></el-icon>
+          </button>
+          <span class="composer-peek-note">{{ draft ? '有未发送草稿' : '需要互动时再展开输入区' }}</span>
+          <el-button v-if="streaming || session?.streaming || stopping" size="small" type="danger" plain :icon="VideoPause" :loading="stopping" @click="stopGenerating">停止生成</el-button>
+        </div>
+        <footer v-show="composerVisible" id="classroom-composer" ref="composerEl" class="composer">
+          <div class="composer-topline">
           <div class="quick-row">
             <button
               v-for="action in QUICK_ACTIONS.filter(item => ['project', 'code', 'question'].includes(item.id))"
@@ -1068,6 +1199,10 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
             >
               {{ action.label }}
             </button>
+          </div>
+          <button class="layout-btn composer-collapse" type="button" :aria-expanded="composerVisible" aria-controls="classroom-composer" @click="setComposerExpanded(false)">
+            <el-icon :size="14"><ArrowDown /></el-icon>收起输入区
+          </button>
           </div>
           <div v-if="teaching?.currentQuestion" class="input-mode">
             <el-radio-group v-model="inputMode" size="small" :disabled="busy || teaching.paused">
@@ -1100,7 +1235,6 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
             />
             <el-input
               v-else
-              ref="composerRef"
               v-model="draft"
               type="textarea"
               resize="none"
@@ -1147,7 +1281,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
       </section>
 
       <!-- 右：学习信息 -->
-      <aside v-if="infoOpen" class="info">
+      <aside v-show="infoVisible" v-if="infoOpen" class="info">
         <header class="info-head">
           <span>学习信息</span>
           <button class="icon-btn" type="button" aria-label="收起学习信息" @click="infoOpen = false">
@@ -1236,9 +1370,37 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
   background: var(--ml-bg);
 }
 
-.classroom.info-collapsed {
-  --info-w: 0px;
+.classroom.info-collapsed { --info-w: 0px; }
+.classroom.catalog-collapsed { --catalog-w: 0px; }
+.catalog { grid-column: 1; }
+.stage { grid-column: 2; }
+.info { grid-column: 3; }
+.classroom.is-focused { grid-template-columns: minmax(0, 1fr); }
+.is-focused .stage { grid-column: 1; }
+.is-focused .stage-head { min-height: 58px; padding: 10px 24px; }
+.is-focused .stage-title h1 { margin: 0; font-size: 14px; }
+.is-focused .conversation-inner { width: min(100%, 900px); padding-top: 36px; }
+.catalog-navigation { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.layout-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 30px; padding: 4px 9px; border: 1px solid var(--ml-border);
+  border-radius: var(--ml-radius-sm); background: transparent; color: var(--ml-text-2);
+  font: inherit; font-size: 12px; line-height: 1.5; white-space: nowrap; cursor: pointer;
 }
+.layout-btn:hover { background: var(--ml-surface-2); color: var(--ml-text); }
+.layout-btn:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--ml-accent); outline-offset: 3px; }
+.focus-toggle { margin-left: 6px; }
+.focus-toggle[aria-pressed="true"] { color: var(--ml-accent); }
+.focus-shortcut { color: var(--ml-text-3); font: inherit; font-size: 10px; }
+.draft-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ml-accent); }
+.composer-topline { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.composer-collapse { border-color: transparent; color: var(--ml-text-3); }
+.composer-peek {
+  display: flex; flex: 0 0 auto; align-items: center; gap: 12px; min-height: 46px; padding: 6px 28px;
+  border-top: 1px solid var(--ml-border); background: var(--ml-bg-soft);
+}
+.composer-peek-note { flex: 1; color: var(--ml-text-3); font-size: 11px; }
+.composer { max-height: 48vh; overflow-y: auto; flex-shrink: 0; }
 
 .catalog-backdrop { display: none; }
 
@@ -1566,9 +1728,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
   font-size: 12px;
 }
 
-.nav-toggle {
-  display: none !important;
-}
+.nav-toggle { flex-shrink: 0; }
 
 .icon-btn {
   display: inline-grid;
@@ -2009,6 +2169,7 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
   .classroom {
     grid-template-columns: minmax(0, 1fr);
   }
+  .stage { grid-column: 1; }
 
   .catalog {
     position: fixed;
@@ -2045,6 +2206,13 @@ function chapterPoints(chapter: Chapter): KnowledgePoint[] {
   }
 }
 @media (max-width: 640px) {
+  .stage-head, .is-focused .stage-head { flex-wrap: wrap; padding: 10px 14px; gap: 8px; }
+  .stage-title { flex-basis: 70%; }
+  .stage-actions { flex-wrap: wrap; gap: 6px; }
+  .focus-shortcut, .composer-peek-note { display: none; }
+  .composer-peek { padding-inline: 14px; }
+  .composer-topline { gap: 4px; }
+  .composer-collapse { padding-inline: 4px; }
   .stage-head {
     flex-wrap: wrap;
   }
